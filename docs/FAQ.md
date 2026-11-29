@@ -55,7 +55,7 @@ Every language has its proper channel:
 - **ohpm**: HarmonyOS / OpenHarmony (`ohpm install bqlog`)
 - **Fab**: the Unreal Engine plugin
 - **Unity / Tuanjie Engine**: package import
-- **Godot 4**: prebuilt GDExtension plugin (`addons/bqlog` via GitHub Releases, Godot Asset Library & [Godot Asset Store](https://store.godotengine.org/asset/tencent/bqlog/))
+- **Godot 4**: prebuilt GDExtension plugin (`addons/bqlog` via GitHub Releases, [Godot Asset Library](https://godotengine.org/asset-library/asset/5636) & [Godot Asset Store](https://store.godotengine.org/asset/tencent/bqlog/))
 - **Go**: source-module distribution
 
 ## Where are the performance numbers?
