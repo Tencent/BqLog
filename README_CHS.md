@@ -28,7 +28,7 @@
 [![vcpkg](https://img.shields.io/vcpkg/v/bqlog?logo=vcpkg&style=flat)](https://vcpkg.io/en/package/bqlog.html)
 [![Unity](https://img.shields.io/badge/Unity-package-black?logo=unity&style=flat)](https://github.com/Tencent/BqLog/releases)
 [![Unreal](https://img.shields.io/badge/Unreal-Fab-0E1128?logo=unrealengine&style=flat)](https://www.fab.com/listings/386d1c78-e164-4e97-8b3e-e88cbf9b6acf)
-[![Godot](https://img.shields.io/badge/Godot-GDExtension-478CBF?logo=godotengine&logoColor=white&style=flat)](https://github.com/Tencent/BqLog/releases)
+[![Godot](https://img.shields.io/badge/Godot-Asset_Store-478CBF?logo=godotengine&logoColor=white&style=flat)](https://store.godotengine.org/asset/tencent/bqlog/)
 
 > BqLog 是一个轻量级、高性能的工业级日志系统，已在线上广泛应用于《王者荣耀》等项目。
 
@@ -129,7 +129,7 @@
 | [**Go modules**](docs/INTEGRATION_GUIDE_CHS.md#go)<br>Go | `go get github.com/Tencent/BqLog/go/v2@latest` | ✅ | — | [pkg.go.dev](https://pkg.go.dev/github.com/Tencent/BqLog/go/v2) |
 | [**Unity**](docs/INTEGRATION_GUIDE_CHS.md#unity--团结引擎--unreal-engine--godot-4)<br>UPM tarball | *从 tarball 安装* | ✅ | — | [release 页面](https://github.com/Tencent/BqLog/releases) |
 | [**Unreal Engine**](docs/INTEGRATION_GUIDE_CHS.md#unity--团结引擎--unreal-engine--godot-4)<br>UE4 · UE5 | *放进 `Plugins/`* | ✅ | — | [release 页面](https://github.com/Tencent/BqLog/releases) · [Fab](https://www.fab.com/listings/386d1c78-e164-4e97-8b3e-e88cbf9b6acf) |
-| [**Godot 4**](docs/ENGINE_INTEGRATION_CHS.md#godot-4gdextension)<br>Godot 4.2+ (GDExtension) | *放进 `addons/bqlog`* | ✅ | — | [release 页面](https://github.com/Tencent/BqLog/releases) |
+| [**Godot 4**](docs/ENGINE_INTEGRATION_CHS.md#godot-4gdextension)<br>Godot 4.2+ (GDExtension) | *放进 `addons/bqlog`* | ✅ | — | [release 页面](https://github.com/Tencent/BqLog/releases) · [Godot Asset Store](https://store.godotengine.org/asset/tencent/bqlog/) |
 
 > [!IMPORTANT]
 > **表格里没有你的平台？** iOS、tvOS 等 Apple 平台不走包管理器，需要通过 Xcode 或 CMake 集成 —— 见[集成指南：iOS / Apple 平台](docs/INTEGRATION_GUIDE_CHS.md#ios--apple-平台c--objective-c)。嵌入式 Linux、各类 BSD、以及从源码构建的情况，同样见[集成指南](docs/INTEGRATION_GUIDE_CHS.md)与 [release 页面](https://github.com/Tencent/BqLog/releases)的预编译包。

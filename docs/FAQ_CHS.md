@@ -55,7 +55,7 @@
 - **ohpm**：HarmonyOS / OpenHarmony（`ohpm install bqlog`）
 - **Fab**：Unreal Engine 插件
 - **Unity / 团结引擎**：package 导入
-- **Godot 4**：预编译 GDExtension 插件（`addons/bqlog`，通过 GitHub Releases、Godot Asset Library 与 Godot Asset Store 提供）
+- **Godot 4**：预编译 GDExtension 插件（`addons/bqlog`，通过 GitHub Releases、Godot Asset Library 与 [Godot Asset Store](https://store.godotengine.org/asset/tencent/bqlog/) 提供）
 - **Go**：源码模块分发
 
 ## 性能数据在哪？
