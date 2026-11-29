@@ -7909,6 +7909,7 @@ jobs:
           cmd /c "build\plugin\godot\build_win64.bat `"$($bqLib.FullName)`" ${{ matrix.arch }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item $bqDll "build\plugin\godot\out\windows\${{ matrix.out_arch }}\" -Force
+          Copy-Item $bqLib.FullName "build\plugin\godot\out\windows\${{ matrix.out_arch }}\" -Force
       - name: Upload Godot Windows (${{ matrix.out_arch }}) plugin binaries
         uses: actions/upload-artifact@v6
         with:
@@ -8141,6 +8142,8 @@ jobs:
           sed -i "s/^version=.*/version=\"${VERSION}\"/" "$STAGE/addons/bqlog/plugin.cfg"
           cp plugin/godot/addons/bqlog/bqlog.gdextension "$STAGE/addons/bqlog/"
           cp plugin/godot/include/bq_log_godot_adapter.h "$STAGE/addons/bqlog/include/"
+          cp -R include/bq_common "$STAGE/addons/bqlog/include/"
+          cp -R include/bq_log "$STAGE/addons/bqlog/include/"
           cp LICENSE.txt "$STAGE/addons/bqlog/LICENSE.txt"
           cp plugin/godot/addons/bqlog/README.md "$STAGE/addons/bqlog/README.md"
 
@@ -8172,7 +8175,11 @@ jobs:
           extra=$(ls -A "$ROOT/addons" | grep -v '^bqlog$' || true)
           [ -z "$extra" ] || { echo "::error::Unexpected entries under addons/: $extra"; fail=1; }
           # 2. License (with year and holder) and README must ship inside the add-on.
-          for f in LICENSE.txt README.md plugin.cfg bqlog.gdextension csharp/BqLog.Managed.dll csharp/BqLogGodotResolver.cs; do
+          for f in LICENSE.txt README.md plugin.cfg bqlog.gdextension \
+                   csharp/BqLog.Managed.dll csharp/BqLogGodotResolver.cs \
+                   include/bq_log_godot_adapter.h include/bq_log/bq_log.h \
+                   include/bq_common/bq_common_public_include.h \
+                   bin/windows/x86_64/BqLog.lib bin/windows/arm64/BqLog.lib; do
             [ -f "$ADDON/$f" ] || { echo "::error::Missing $ADDON/$f"; fail=1; }
           done
           grep -Eq 'Copyright \(C\) [0-9]{4}' "$ADDON/LICENSE.txt" || { echo "::error::LICENSE.txt lacks a copyright statement with year"; fail=1; }

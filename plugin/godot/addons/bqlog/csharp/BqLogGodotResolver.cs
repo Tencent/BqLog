@@ -28,7 +28,9 @@ namespace BqLog.GodotIntegration
         private const string ManagedAssemblyName = "BqLog.Managed";
         private const string NativeLibraryName = "BqLog";
 
+#pragma warning disable CA2255
         [ModuleInitializer]
+#pragma warning restore CA2255
         internal static void Initialize()
         {
             foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
