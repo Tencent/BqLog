@@ -254,9 +254,14 @@ Unreal 插件会自动将所有 BqLog 输出转接到 Unreal 的 Output Log，�
 
 ### 集成方式
 
-1. 在 [Releases 页面](https://github.com/Tencent/BqLog/releases) 下载 `godot_plugin_{version}.zip`（或通过 [Godot Asset Library](https://godotengine.org/asset-library/asset/5636)、[Godot Asset Store](https://store.godotengine.org/asset/tencent/bqlog/) 安装 **BqLog**）；
-2. 将压缩包中的 `addons/bqlog` 解压到 Godot 项目根目录（`res://addons/bqlog`）；
-3. 重新打开工程（或在 CI 中执行一次 `godot --headless --import --quit`）让 Godot 注册 `bqlog.gdextension`。
+1. 通过 [Godot Asset Library](https://godotengine.org/asset-library/asset/5636) 或 [Godot Asset Store](https://store.godotengine.org/asset/tencent/bqlog/) 安装 **BqLog（推荐）**；也可以从 [Releases 页面](https://github.com/Tencent/BqLog/releases) 手动下载 `godot_plugin_{version}.zip`，将压缩包中的 `addons/bqlog` 解压到 Godot 项目根目录（`res://addons/bqlog`）；
+2. 重新打开工程（或在 CI 中执行一次 `godot --headless --import --quit`）让 Godot 注册 `bqlog.gdextension`。
+
+> **macOS 安全提示**：在 Godot 编辑器内通过 **Godot Asset Library** / **Godot Asset Store** 安装不会附带 `com.apple.quarantine` 隔离属性，macOS 可直接加载、不会弹出安全拦截框。如果通过浏览器从 GitHub Releases 手动下载 `godot_plugin_{version}.zip`，由于开源插件未做 Apple 公证，macOS 会拦截其中的 `.dylib` 动态库，需要手动信任（在「系统设置 → 隐私与安全性」中点击仍要允许，或在项目根目录执行以下命令后重启 Godot）：
+> ```bash
+> xattr -dr com.apple.quarantine addons/bqlog/bin/macos
+> ```
+> 未来正式导出发布 macOS 游戏时，Godot 导出器会使用游戏开发者自己的 Apple 开发者证书对整个 `.app` 及内嵌的 `libBqLog*.dylib` 统一重签并公证，玩家端不会受此影响。
 
 > **说明**：Godot 插件保留 BqLog 各平台原生的默认 `base_dir`（与标准版 BqLog 以及启动日志打印的 `base_dir=...` 完全一致；如希望写到 Godot 的 `user://`，可在创建日志前手动调用 `bq_log.reset_base_dir(0, OS.get_user_data_dir())`）。仅在 Godot 编辑器（及编辑器内 F5 调试运行）环境下默认将 Console Appender 输出重定向到 Godot 的 Output / Errors 面板（带防重入死循环保护）；导出后的正式包默认不接管，直接走原生平台通道（stdout / Logcat / NSLog），也可通过 `bq_log.set_godot_console_redirect_enable(bool)` 手动开关。
 
