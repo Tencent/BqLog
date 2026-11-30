@@ -8140,6 +8140,7 @@ jobs:
 
           cp plugin/godot/addons/bqlog/plugin.cfg "$STAGE/addons/bqlog/"
           sed -i "s/^version=.*/version=\"${VERSION}\"/" "$STAGE/addons/bqlog/plugin.cfg"
+          cp plugin/godot/addons/bqlog/bqlog.gd "$STAGE/addons/bqlog/"
           cp plugin/godot/addons/bqlog/bqlog.gdextension "$STAGE/addons/bqlog/"
           cp plugin/godot/include/bq_log_godot_adapter.h "$STAGE/addons/bqlog/include/"
           cp -R include/bq_common "$STAGE/addons/bqlog/include/"
@@ -8175,7 +8176,7 @@ jobs:
           extra=$(ls -A "$ROOT/addons" | grep -v '^bqlog$' || true)
           [ -z "$extra" ] || { echo "::error::Unexpected entries under addons/: $extra"; fail=1; }
           # 2. License (with year and holder) and README must ship inside the add-on.
-          for f in LICENSE.txt README.md plugin.cfg bqlog.gdextension \
+          for f in LICENSE.txt README.md plugin.cfg bqlog.gd bqlog.gdextension \
                    csharp/BqLog.Managed.dll csharp/BqLogGodotResolver.cs \
                    include/bq_log_godot_adapter.h include/bq_log/bq_log.h \
                    include/bq_common/bq_common_public_include.h \

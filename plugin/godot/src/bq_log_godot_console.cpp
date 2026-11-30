@@ -74,11 +74,26 @@ namespace bq_godot {
 
         if (do_redirect) {
             switch (level) {
+            case bq::log_level::verbose:
+                godot::UtilityFunctions::print_rich(
+                    godot::String("[i][color=#a0a8b8]") + text + godot::String("[/color][/i]"));
+                break;
+            case bq::log_level::debug:
+                godot::UtilityFunctions::print_rich(
+                    godot::String("[color=#55ff7f]") + text + godot::String("[/color]"));
+                break;
+            case bq::log_level::info:
+                godot::UtilityFunctions::print_rich(
+                    godot::String("[color=#66b2ff]") + text + godot::String("[/color]"));
+                break;
             case bq::log_level::warning:
+                godot::UtilityFunctions::print_rich(
+                    godot::String("[b][color=#ffe066]") + text + godot::String("[/color][/b]"));
                 godot::UtilityFunctions::push_warning(text);
                 break;
             case bq::log_level::error:
             case bq::log_level::fatal:
+                godot::UtilityFunctions::printerr(text);
                 godot::UtilityFunctions::push_error(text);
                 break;
             default:
