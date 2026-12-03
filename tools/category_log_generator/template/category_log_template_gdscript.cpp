@@ -51,29 +51,49 @@ namespace bq {
         return code;
     }
 
-    bq::string category_log_template_gdscript::get_category_classes_code_recursive(const category_node& node, uint64_t& index) const
+    bq::string category_log_template_gdscript::get_category_classes_code_recursive(const category_node& node, uint64_t& index, uint64_t& out_node_index) const
     {
         // Pre-order index assignment must match get_category_names_code_recursive.
         const uint64_t my_index = ++index;
+        out_node_index = my_index;
+
+        // Leaf categories reuse bq_log_category directly without emitting an inner wrapper class.
+        if (node.get_all_children().is_empty()) {
+            return "";
+        }
 
         // Emit child classes first so every parent class can reference child types safely in GDScript.
         bq::string code;
+        bq::array<uint64_t> child_indices;
+        child_indices.set_capacity(node.get_all_children().size());
         for (const auto& child : node.get_all_children()) {
-            code += get_category_classes_code_recursive(*child, index);
+            uint64_t child_index = 0;
+            code += get_category_classes_code_recursive(*child, index, child_index);
+            child_indices.push_back(child_index);
         }
 
         const bq::string type_name = get_node_type_name(node);
         code += "class " + type_name + " extends bq_log_category:\n";
         for (const auto& child : node.get_all_children()) {
-            const bq::string child_type = get_node_type_name(*child);
-            code += "\tvar " + child->name() + ": " + child_type + " = " + child_type + ".new()";
             if (!child->comment().trim().is_empty()) {
-                code += " # " + child->comment().trim();
+                code += "\t## " + child->comment().trim() + "\n";
             }
-            code += "\n";
+            if (child->get_all_children().is_empty()) {
+                code += "\tvar " + child->name() + ": bq_log_category = bq_log_category.new()\n";
+            } else {
+                const bq::string child_type = get_node_type_name(*child);
+                code += "\tvar " + child->name() + ": " + child_type + " = " + child_type + ".new()\n";
+            }
         }
-        code += "\tfunc _init() -> void:\n";
-        code += "\t\tset_index(" + uint64_to_string(my_index) + ")\n\n";
+        code += "\n\tfunc _init() -> void:\n";
+        code += "\t\tset_index(" + uint64_to_string(my_index) + ")\n";
+        for (size_t i = 0; i < node.get_all_children().size(); ++i) {
+            const auto& child = node.get_all_children()[i];
+            if (child->get_all_children().is_empty()) {
+                code += "\t\t" + child->name() + ".set_index(" + uint64_to_string(child_indices[i]) + ")\n";
+            }
+        }
+        code += "\n";
         return code;
     }
 
@@ -81,21 +101,39 @@ namespace bq {
     {
         bq::string code;
         uint64_t index = 0;
+        bq::array<uint64_t> child_indices;
+        child_indices.set_capacity(root_node.get_all_children().size());
         for (const auto& child : root_node.get_all_children()) {
-            code += get_category_classes_code_recursive(*child, index);
+            uint64_t child_index = 0;
+            code += get_category_classes_code_recursive(*child, index, child_index);
+            child_indices.push_back(child_index);
         }
 
         code += "class _category_root extends RefCounted:\n";
         if (root_node.get_all_children().is_empty()) {
             code += "\tpass\n";
         } else {
+            bool has_leaf_child = false;
             for (const auto& child : root_node.get_all_children()) {
-                const bq::string child_type = get_node_type_name(*child);
-                code += "\tvar " + child->name() + ": " + child_type + " = " + child_type + ".new()";
                 if (!child->comment().trim().is_empty()) {
-                    code += " # " + child->comment().trim();
+                    code += "\t## " + child->comment().trim() + "\n";
                 }
-                code += "\n";
+                if (child->get_all_children().is_empty()) {
+                    has_leaf_child = true;
+                    code += "\tvar " + child->name() + ": bq_log_category = bq_log_category.new()\n";
+                } else {
+                    const bq::string child_type = get_node_type_name(*child);
+                    code += "\tvar " + child->name() + ": " + child_type + " = " + child_type + ".new()\n";
+                }
+            }
+            if (has_leaf_child) {
+                code += "\n\tfunc _init() -> void:\n";
+                for (size_t i = 0; i < root_node.get_all_children().size(); ++i) {
+                    const auto& child = root_node.get_all_children()[i];
+                    if (child->get_all_children().is_empty()) {
+                        code += "\t\t" + child->name() + ".set_index(" + uint64_to_string(child_indices[i]) + ")\n";
+                    }
+                }
             }
         }
         return code;

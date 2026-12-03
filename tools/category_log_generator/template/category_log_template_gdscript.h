@@ -27,7 +27,7 @@ namespace bq {
     private:
         bq::string get_node_type_name(const category_node& node) const;
         bq::string get_category_names_code_recursive(const category_node& node) const;
-        bq::string get_category_classes_code_recursive(const category_node& node, uint64_t& index) const;
+        bq::string get_category_classes_code_recursive(const category_node& node, uint64_t& index, uint64_t& out_node_index) const;
         bq::string get_category_names_code(const category_node& root_node) const;
         bq::string get_category_classes_code(const category_node& root_node) const;
     };
