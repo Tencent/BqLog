@@ -158,7 +158,7 @@ jobs:
       - name: Create GitHub Release (main repo — Tencent/BqLog)
         # Pinned to a commit, not a tag: a moved tag would hand this job's release permissions to
         # whatever it pointed at. Dependabot keeps the pin current.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.release_name }}
@@ -180,7 +180,7 @@ jobs:
         if: ${{ hashFiles('release_assets_fab/*') != '' }}
         # Pinned to a commit, not a tag: a moved tag would hand this job's release permissions to
         # whatever it pointed at. Dependabot keeps the pin current.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           token: ${{ secrets.FAB_RELEASE_TOKEN }}
           repository: pippocao/BqLogFabRelease
