@@ -82,7 +82,7 @@ for ue_version in "${UE_VERSIONS[@]}"; do
   done
   # Replace EngineVersion based on UE major version
   if [[ "$ue_version" == "ue4" ]]; then
-    sed -i "s/\"EngineVersion\": \"5.8\"/\"EngineVersion\": \"4.27\"/" "$TARGET_DIR/BqLog.uplugin"
+    sed -i "s/\"EngineVersion\": \"5.9\"/\"EngineVersion\": \"4.27\"/" "$TARGET_DIR/BqLog.uplugin"
     sed -i 's/"PlatformAllowList"/"WhitelistPlatforms"/g' "$TARGET_DIR/BqLog.uplugin"
     sed -i 's/"PlatformDenyList"/"BlacklistPlatforms"/g' "$TARGET_DIR/BqLog.uplugin"
     sed -i 's/"LinuxArm64"/"LinuxAArch64"/g' "$TARGET_DIR/BqLog.uplugin"

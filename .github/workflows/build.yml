@@ -6645,10 +6645,10 @@ jobs:
           DIST="${{ github.workspace }}/dist"
           # Generic UE4/UE5/UE6 zip: root is BqLog/ (what users get from GitHub Release);
           # the UE6 zip also holds the optional BqLogVerse/ plugin.
-          # The .uplugin EngineVersion stays as the two-segment "4.27" / "5.8" set by
+          # The .uplugin EngineVersion stays as the two-segment "4.27" / "5.9" set by
           # linux_build_all_and_pack.sh — two-segment values fail FEngineVersion::Parse,
           # which makes FPluginManager::IsPluginCompatible short-circuit to true, so the
-          # plugin loads cleanly on any 4.22~4.27 / 5.0~5.8 / 6.0 without the "load anyway?" dialog.
+          # plugin loads cleanly on any 4.22~4.27 / 5.0~5.9 / 6.0 without the "load anyway?" dialog.
           for ue in ue4 ue5 ue6; do
             mkdir -p "$DIST/$ue"
             (cd "$DIST/$ue" && unzip -q "$DIST/bqlog-unreal-plugin-${VERSION}-${ue}.zip")
@@ -6666,7 +6666,7 @@ jobs:
           rewrite_uplugin_for_fab() {
             local plugin_dir="$1"        # directory containing BqLog.uplugin
             local ue_major="$2"          # 4 or 5
-            local ue_minor="$3"          # 22, 23, ... 27 or 0, 1, ... 8
+            local ue_minor="$3"          # 22, 23, ... 27 or 0, 1, ... 9
             local uplugin="$plugin_dir/BqLog.uplugin"
 
             # Set EngineVersion to "X.Y"
@@ -6740,7 +6740,7 @@ jobs:
           for minor in 22 23 24 25 26 27; do
             build_fab_zip ue4 4 "$minor"
           done
-          for minor in 0 1 2 3 4 5 6 7 8; do
+          for minor in 0 1 2 3 4 5 6 7 8 9; do
             build_fab_zip ue5 5 "$minor"
           done
 
@@ -6793,7 +6793,7 @@ jobs:
           name: _dont_download_this_only_for_fab_ue_4_27_${{ needs.extract_version.outputs.version }}
           path: ${{ github.workspace }}/dist/fab_ue_4_27
 
-      - name: Upload UE5 Fab Source Artifacts (5.0~5.8)
+      - name: Upload UE5 Fab Source Artifacts (5.0~5.9)
         uses: actions/upload-artifact@v6
         with:
           name: _dont_download_this_only_for_fab_ue_5_0_${{ needs.extract_version.outputs.version }}
@@ -6838,6 +6838,11 @@ jobs:
         with:
           name: _dont_download_this_only_for_fab_ue_5_8_${{ needs.extract_version.outputs.version }}
           path: ${{ github.workspace }}/dist/fab_ue_5_8
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: _dont_download_this_only_for_fab_ue_5_9_${{ needs.extract_version.outputs.version }}
+          path: ${{ github.workspace }}/dist/fab_ue_5_9
 
   # ── Temporary: publish ONLY the 14 Fab source zips to pippocao/BqLogFabRelease.
   # Used to smoke-test the Fab release pipeline without waiting for the full CI
@@ -7163,7 +7168,7 @@ jobs:
               sed -i "s/\"VersionName\": \"1.0\"/\"VersionName\": \"$VERSION\"/" "$uplugin"
             done
             if [[ "$ue" == "ue4" ]]; then
-              sed -i "s/\"EngineVersion\": \"5.8\"/\"EngineVersion\": \"4.27\"/" "$plugin_dir/BqLog.uplugin"
+              sed -i "s/\"EngineVersion\": \"5.9\"/\"EngineVersion\": \"4.27\"/" "$plugin_dir/BqLog.uplugin"
               sed -i 's/"PlatformAllowList"/"WhitelistPlatforms"/g' "$plugin_dir/BqLog.uplugin"
               sed -i 's/"PlatformDenyList"/"BlacklistPlatforms"/g' "$plugin_dir/BqLog.uplugin"
               sed -i 's/"LinuxArm64"/"LinuxAArch64"/g' "$plugin_dir/BqLog.uplugin"
@@ -7228,7 +7233,7 @@ jobs:
           DIST="${{ github.workspace }}/dist"
 
           # Generic UE4/UE5 prebuilt zip (for GitHub Release). EngineVersion is
-          # the two-segment value "4.27"/"5.8" baked in by the Stage step — that
+          # the two-segment value "4.27"/"5.9" baked in by the Stage step — that
           # fails FEngineVersion::Parse, which makes IsPluginCompatible bail out
           # to true, so the plugin loads without a "load anyway?" dialog on any
           # supported engine version.
