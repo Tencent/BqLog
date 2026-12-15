@@ -4,7 +4,7 @@ This branch contains only BqLog's own benchmark code, scripts and measured data.
 
 | Library | Version | License | Copyright | Source |
 |---|---|---|---|---|
-| quill | v13.0.0 | MIT | Copyright (c) 2020 - present, Odysseas Georgoudis | https://github.com/odygrd/quill |
+| quill | v14.1.0 | MIT | Copyright (c) 2020 - present, Odysseas Georgoudis | https://github.com/odygrd/quill |
 | spdlog | v1.17.0 | MIT | Copyright (c) 2016 - present, Gabi Melman and spdlog contributors | https://github.com/gabime/spdlog |
 | fmtlog | v2.3.0 | MIT | Copyright (c) 2021 Meng Rao | https://github.com/MengRao/fmtlog |
 | {fmt} (bundled with fmtlog) | as bundled | MIT | Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors | https://github.com/fmtlib/fmt |

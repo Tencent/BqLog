@@ -47,7 +47,7 @@ set(QUILL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(QUILL_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(quill
     GIT_REPOSITORY https://github.com/odygrd/quill.git
-    GIT_TAG v13.0.0
+    GIT_TAG v14.1.0
     GIT_SHALLOW TRUE)
 
 FetchContent_Declare(fmtlog

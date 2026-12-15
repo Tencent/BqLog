@@ -16,7 +16,7 @@ BqLog C++ is built in both its normal mode (`log.info`) and its fast mode (`BQ_L
 | Library | Version | Configuration |
 |---|---|---|
 | BqLog | 2.6.0 (built from the main repository's `src/`) | default configuration |
-| quill | v13.0.0 | `BoundedBlocking` 64 KiB per thread (on Windows with a 0 retry interval: its default 800 ns becomes `Sleep(1)`, a whole millisecond); `UnboundedBlocking` in the growing group |
+| quill | v14.1.0 | `BoundedBlocking` 64 KiB per thread; `UnboundedBlocking` in the growing group |
 | fmtlog | v2.3.0 | `FMTLOG_BLOCK=1` (its default drops entries when the queue is full) |
 | spdlog | v1.17.0 | async, 8192 slots, blocking overflow policy |
 | glog | v0.7.1 | synchronous by design |
