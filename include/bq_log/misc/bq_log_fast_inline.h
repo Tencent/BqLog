@@ -33,10 +33,15 @@ namespace bq {
                 && layout.chunk_data_offset == e::chunk_data_offset && layout.block_size_log2 == e::block_size_log2;
         }
 
-        struct thread_slot {
+        // 64-byte aligned, so the state and the clock's two per-call fields share one cache line. The
+        // padding makes the size a multiple of the alignment, which MSVC otherwise warns about.
+        struct alignas(64) thread_slot {
             bq::_api_fast_log_thread_state state;
             bq::platform::fast_clock_thread_cache clock_cache;
+            char padding_[64 - (sizeof(bq::_api_fast_log_thread_state) + sizeof(bq::platform::fast_clock_thread_cache)) % 64];
         };
+        static_assert(sizeof(thread_slot) % 64 == 0, "thread_slot must not need compiler padding");
+        static_assert(offsetof(thread_slot, clock_cache) + 2 * sizeof(uint64_t) <= 64, "the per-call fields must share the first cache line");
 
         /// Singletons of one compiled module (an executable, DLL, .so or .dylib), not of the process:
         /// a process can hold several copies of BqLog and they must not share any of this. A template
@@ -63,7 +68,7 @@ namespace bq {
         // Function scope: a TLS static member of a class template gets an init guard on MSVC.
         inline thread_slot& get_thread_slot()
         {
-            static BQ_TLS thread_slot slot = { { 0, nullptr, nullptr, &fast_inline_state<>::allocate_mark, 0, 0 }, {} };
+            static BQ_TLS thread_slot slot = { { 0, nullptr, nullptr, &fast_inline_state<>::allocate_mark, 0, 0 }, {}, {} };
             return slot;
         }
 
@@ -182,19 +187,32 @@ namespace bq {
             }
         };
 
+        // 256 bytes: a few records ahead, far enough to hide a line transfer and short enough to stay in L1
+        BQ_INLINE_CONSTEXPR uint32_t prefetch_ahead_blocks = 32;
+
         template <typename META, typename FILL>
         bq_forceinline int32_t write(uint64_t buffer_id, const META& meta, uint32_t args_size, const FILL& fill)
         {
             typedef expected_layout l;
             thread_slot& slot = get_thread_slot();
             const bq::_api_fast_log_thread_state& state = slot.state;
-            BQ_UNLIKELY_IF((~state.buffer_key != buffer_id) | *state.need_reallocate)
+            BQ_UNLIKELY_IF(~state.buffer_key != buffer_id)
             {
                 return -1;
             }
+            // The consumer has usually read this line since the last write (a record ends mid-line), so it is
+            // taken back now, overlapping the transfer with the clock read below.
+            bq::bq_prefetch_write(state.siso_units + (static_cast<size_t>(cursor_at(state.siso_head, expected_layout::head_wt_writing_cursor_cache).load_relaxed() & (state.unit_count - 1)) << expected_layout::block_size_log2));
             // before the cursors: fewer live values across resync
             uint64_t epoch_ms;
-            BQ_UNLIKELY_IF(!bq::platform::fast_clock_read_epoch_ms(slot.clock_cache, epoch_ms))
+            bool new_ms;
+            BQ_UNLIKELY_IF(!bq::platform::fast_clock_read_epoch_ms(slot.clock_cache, epoch_ms, new_ms))
+            {
+                return -1;
+            }
+            // A reallocation request is a memory optimization the consumer makes; seeing it within a
+            // millisecond is enough, and keeps the block's line off every call.
+            BQ_UNLIKELY_IF(new_ms && *state.need_reallocate)
             {
                 return -1;
             }
@@ -203,7 +221,7 @@ namespace bq {
             const uint32_t count = state.unit_count;
             // separate loads: a fused ldp stalls on the previous record's cursor store
             const uint32_t write_cursor = cursor_at(head, l::head_wt_writing_cursor_cache).load_relaxed();
-            const uint32_t read_cursor_cache = cursor_at(head, l::head_wt_reading_cursor_cache).load_relaxed();
+            uint32_t read_cursor_cache = cursor_at(head, l::head_wt_reading_cursor_cache).load_relaxed();
             const uint32_t record_size = static_cast<uint32_t>(sizeof(bq::log_head_fast_def)) + args_size;
             const uint32_t need = (record_size + l::chunk_data_offset + (1U << l::block_size_log2) - 1) >> l::block_size_log2;
             const uint32_t index = write_cursor & (count - 1);
@@ -218,10 +236,21 @@ namespace bq {
             }
             BQ_UNLIKELY_IF(read_cursor_cache + count - write_cursor < used)
             {
-                return -1;
+                // the cache can be a whole lap old: reload it here, as alloc_write_chunk does, rather than
+                // sending a record that fits to the slow path
+                read_cursor_cache = cursor_at(head, l::head_reading_cursor).load_acquire();
+                cursor_at(head, l::head_wt_reading_cursor_cache).store_relaxed(read_cursor_cache);
+                BQ_UNLIKELY_IF(read_cursor_cache + count - write_cursor < used)
+                {
+                    return -1;
+                }
             }
-            store_u32(chunk, used);
-            store_u32(chunk + sizeof(uint32_t), record_size);
+            // A ring line was last read by the consumer, so the first store to it stalls on taking it back.
+            // Asking for it a few records ahead hides that.
+            bq::bq_prefetch_write(blocks + (static_cast<size_t>((index + used + prefetch_ahead_blocks) & (count - 1)) << l::block_size_log2));
+            // one 8 byte store: the block count and the size sit side by side in the chunk head
+            const uint32_t chunk_head[2] = { used, record_size };
+            memcpy(chunk, chunk_head, sizeof(chunk_head));
             bq::log_head_fast_def record_head;
             record_head.timestamp_epoch = bq::log_head_base_def::set_fast(epoch_ms);
             record_head.format_meta_addr = meta.get();
@@ -230,9 +259,16 @@ namespace bq {
             const uint32_t new_cursor = write_cursor + used;
             cursor_at(head, l::head_wt_writing_cursor_cache).store_relaxed(new_cursor);
             cursor_at(head, l::head_writing_cursor).store_release(new_cursor);
-            // same edge-triggered rule as siso_ring_buffer::alloc_write_chunk
-            BQ_UNLIKELY_IF(static_cast<uint32_t>(read_cursor_cache + state.half_unit_count - write_cursor - 1) < used)
+            // same edge-triggered rule as siso_ring_buffer::alloc_write_chunk; the consumer owns the read
+            // cursor's line, so it is requested a few records before the edge needs it
+            const uint32_t to_half = static_cast<uint32_t>(read_cursor_cache + state.half_unit_count - write_cursor - 1);
+            BQ_UNLIKELY_IF(to_half < used + prefetch_ahead_blocks)
             {
+                BQ_LIKELY_IF(to_half >= used)
+                {
+                    bq::bq_prefetch_read(head + l::head_reading_cursor);
+                    return 0;
+                }
                 const uint32_t read_cursor = cursor_at(head, l::head_reading_cursor).load_acquire();
                 cursor_at(head, l::head_wt_reading_cursor_cache).store_relaxed(read_cursor);
                 return ((new_cursor - read_cursor) << 1) >= count ? 1 : 0;

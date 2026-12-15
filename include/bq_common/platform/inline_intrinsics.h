@@ -79,5 +79,29 @@ namespace bq {
         return bq_umul128_portable(a, b, high);
 #endif
     }
+
+    // Asks for the cache line at address in a writable state ahead of a store. Never faults.
+    bq_forceinline void bq_prefetch_write(const void* address)
+    {
+#if defined(BQ_MSVC) && (defined(BQ_X86_64) || defined(BQ_X86))
+        _m_prefetchw(address);
+#elif defined(BQ_GCC) || defined(BQ_CLANG)
+        __builtin_prefetch(address, 1, 3);
+#else
+        (void)address;
+#endif
+    }
+
+    // Asks for the cache line at address ahead of a load. Never faults.
+    bq_forceinline void bq_prefetch_read(const void* address)
+    {
+#if defined(BQ_MSVC) && (defined(BQ_X86_64) || defined(BQ_X86))
+        _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
+#elif defined(BQ_GCC) || defined(BQ_CLANG)
+        __builtin_prefetch(address, 0, 3);
+#else
+        (void)address;
+#endif
+    }
     BQ_MODULE_EXPORT_END
 }

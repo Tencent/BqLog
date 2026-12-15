@@ -159,6 +159,52 @@ namespace bq {
                 result.add_result(data.find("cat none") == bq::string::npos, "fast category: default category is filtered by the mask");
             }
 
+            // The inline path looks at a reallocation request once per millisecond; this moves the calling
+            // thread's clock to the next one, so the following write sees it.
+            static void step_inline_clock()
+            {
+                bq::fast_inline::get_thread_slot().clock_cache.next_ms_counter_ = 0;
+            }
+
+            // A cached read cursor a whole lap old says the ring is full; the inline path must reload it and
+            // keep the record instead of sending a record that fits to the slow path.
+            static void test_stale_read_cursor_cache(test_result& result)
+            {
+                char name[96];
+                snprintf(name, sizeof(name), "fast_mode_stale_cursor_%" PRIu64, bq::platform::high_performance_epoch_ms());
+                const bq::string file_name = bq::string("fast_mode_output/") + name;
+                bq::log log = bq::log::create_log(name, (bq::string("log.high_perform_mode_freq_threshold_per_second=1\n") + "appenders_config.test.type=text_file\n" + "appenders_config.test.levels=[all]\n" + "appenders_config.test.file_name=" + file_name + "\n" + "appenders_config.test.base_dir_type=0\n" + "appenders_config.test.enable_rolling_log_file=false\n").c_str());
+                result.add_result(log.is_valid(), "stale cursor log create");
+                if (!log.is_valid()) {
+                    return;
+                }
+                alignas(8) static bq::_api_fast_log_site_handle site = BQ_FAST_LOG_SITE_INITIALIZER;
+                for (int32_t i = 0; i < 4; ++i) {
+                    bq::fast_log_call(site, log, bq::log_level::info, "stale cursor warm");
+                }
+                const auto& state = bq::fast_inline::get_thread_slot().state;
+                if (~state.buffer_key != site.buffer_id || state.siso_head == nullptr) {
+                    result.add_result(true, "inline path not bound on this platform, stale cursor test skipped");
+                    return;
+                }
+                log.force_flush();
+                typedef bq::fast_inline::expected_layout l;
+                auto& wt_read = bq::fast_inline::cursor_at(state.siso_head, l::head_wt_reading_cursor_cache);
+                const uint32_t write_cursor = bq::fast_inline::cursor_at(state.siso_head, l::head_wt_writing_cursor_cache).load_relaxed();
+                wt_read.store_relaxed(write_cursor - state.unit_count);
+                const bool inline_written = bq::fast_log_inline(site, bq::log_level::info, 0, [](uint8_t*) {});
+                result.add_result(inline_written, "a lap old read cursor cache is reloaded on the inline path");
+                result.add_result(wt_read.load_relaxed() == bq::fast_inline::cursor_at(state.siso_head, l::head_reading_cursor).load_relaxed(),
+                    "the reloaded cache matches the consumer's cursor");
+                log.force_flush();
+                const bq::string data = bq::file_manager::read_all_text(TO_ABSOLUTE_PATH(file_name + "_1.log", 0));
+                size_t lines = 0;
+                for (size_t pos = data.find("stale cursor warm"); pos != bq::string::npos; pos = data.find("stale cursor warm", pos + 1)) {
+                    ++lines;
+                }
+                result.add_result(lines == 5, "every record arrives (%" PRIu64 " of 5)", static_cast<uint64_t>(lines));
+            }
+
             // With a log worker alive, the worker keeps the clock's anchor fresh, so a logging thread never
             // re-takes it: no system clock read on the logging path, in fast mode or in normal mode.
             static void test_clock_off_logging_thread(test_result& result)
@@ -1076,6 +1122,7 @@ namespace bq {
                 const uint32_t seq_before_compaction = before_compaction->get_misc_data<bq::log_buffer::block_misc_data>().context_.seq_;
                 before_compaction->get_misc_data<bq::log_buffer::block_misc_data>().need_reallocate_ = true;
                 result.add_result(*state.need_reallocate, "thread state: reallocate flag read through the state");
+                step_inline_clock();
                 write_fast(log, 3010);
                 result.add_result(info.cur_block_ && info.cur_block_->get_misc_data<bq::log_buffer::block_misc_data>().context_.seq_ != seq_before_compaction,
                     "thread state: compaction switched block");
@@ -1595,6 +1642,7 @@ namespace bq {
                 write_fast_dynamic(log, bq::string("dynamic second {}"), 2);
                 auto* old_block = buffer.get_buffer_info_for_this_thread().cur_block_;
                 old_block->get_misc_data<bq::log_buffer::block_misc_data>().need_reallocate_ = true;
+                step_inline_clock();
                 write_fast(log, 2000);
                 result.add_result(buffer.get_buffer_info_for_this_thread().cur_block_ != old_block,
                     "fast record compaction switched block");
@@ -1669,6 +1717,7 @@ namespace bq {
                 test_inline_support(result, log);
                 test_inline_wrap(result);
                 test_clock_off_logging_thread(result);
+                test_stale_read_cursor_cache(result);
                 test_generated_category(result);
                 test_level_bitmaps(result);
                 test_site_level_word(result);

@@ -46,7 +46,15 @@ namespace bq {
         struct fast_clock_thread_cache {
             uint64_t next_ms_counter_; // recompute the millisecond once the counter reaches this
             uint64_t epoch_ms_; // last millisecond handed out; the next one never goes below it
-            uint32_t renewals_; // how often this thread re-took the anchor (diagnostics)
+            // This thread's copy of the anchor: a millisecond boundary is computed from the thread's own
+            // memory, and the shared anchor is read once per lease.
+            uint64_t base_counter_;
+            uint64_t base_ms_;
+            uint64_t base_ms_fraction_;
+            uint64_t ms_mul_; // 0 until the thread has adopted an anchor
+            uint64_t ticks_per_ms_;
+            uint64_t lease_end_counter_;
+            uint32_t renewals_; // how often this thread re-took the shared anchor (diagnostics)
             uint32_t reserved_;
         };
 
@@ -355,44 +363,64 @@ namespace bq {
                 return published;
             }
 
-            // Brings a thread's cache up to the anchor and returns its millisecond, or 0 when there is no
-            // usable anchor yet and the caller has to fall back to the system clock.
+            // Copies the shared anchor into the thread's cache, re-taking it first when its lease ended.
+            // False when there is no anchor at all yet.
             template <typename SYNC>
-            inline uint64_t advance(fast_clock_thread_cache& cache, uint64_t counter, const SYNC& sync)
+            inline bool adopt_anchor(fast_clock_thread_cache& cache, uint64_t counter, const SYNC& sync)
             {
                 anchor current;
                 bool usable = load_anchor(current) && current.counter_frequency_ != 0;
                 if (!usable || counter >= current.lease_end_counter_) {
-                    // Take a new anchor before computing, so the read that notices the expiry is also the
-                    // read that returns the new wall clock. A failed renewal keeps the one in use.
                     uint64_t lease_ms = 0;
                     if (renew_anchor(counter, sync, lease_ms)) {
                         ++cache.renewals_;
                         usable = load_anchor(current) && current.counter_frequency_ != 0;
                     }
-                    if (!usable) {
+                }
+                if (!usable) {
+                    return false;
+                }
+                cache.base_counter_ = current.base_counter_;
+                cache.base_ms_ = current.base_ms_;
+                cache.base_ms_fraction_ = current.base_ms_fraction_;
+                cache.ms_mul_ = current.ms_mul_;
+                cache.ticks_per_ms_ = current.ticks_per_ms_;
+                cache.lease_end_counter_ = current.lease_end_counter_;
+                return true;
+            }
+
+            // Moves the thread's cache to the millisecond of counter and returns it, or 0 when there is no
+            // usable anchor yet and the caller has to fall back to the system clock. Shared memory is read
+            // only when the thread's copy of the anchor reached the end of its lease.
+            template <typename SYNC>
+            inline uint64_t advance(fast_clock_thread_cache& cache, uint64_t counter, const SYNC& sync)
+            {
+                if (counter >= cache.lease_end_counter_) {
+                    // a thread whose copy cannot be replaced keeps using it: the counter is still exact
+                    if (!adopt_anchor(cache, counter, sync) && cache.ms_mul_ == 0) {
                         count(anchor_state<>::unavailable_reads_);
                         return 0;
                     }
                 }
-                if (counter < current.base_counter_) {
-                    // below the anchor: moved to a core whose counter is behind
-                    counter = current.base_counter_;
-                }
+                // below the anchor: moved to a core whose counter is behind
+                const uint64_t at = counter < cache.base_counter_ ? cache.base_counter_ : counter;
                 uint64_t whole_ms = 0;
-                const uint64_t fraction = bq::bq_umul128(counter - current.base_counter_, current.ms_mul_, whole_ms);
-                const uint64_t sum = fraction + current.base_ms_fraction_;
-                uint64_t epoch_ms = current.base_ms_ + whole_ms + (sum < fraction ? 1ULL : 0ULL);
+                const uint64_t fraction = bq::bq_umul128(at - cache.base_counter_, cache.ms_mul_, whole_ms);
+                const uint64_t sum = fraction + cache.base_ms_fraction_;
+                uint64_t epoch_ms = cache.base_ms_ + whole_ms + (sum < fraction ? 1ULL : 0ULL);
                 if (epoch_ms < cache.epoch_ms_ && cache.epoch_ms_ - epoch_ms <= max_backward_hold_ms()) {
                     epoch_ms = cache.epoch_ms_;
                 }
                 cache.epoch_ms_ = epoch_ms;
                 uint64_t next = 0;
-                if (epoch_ms >= current.base_ms_ && epoch_ms - current.base_ms_ < 60000ULL) {
-                    next = current.base_counter_ + (epoch_ms - current.base_ms_ + 1ULL) * current.ticks_per_ms_;
+                if (epoch_ms >= cache.base_ms_ && epoch_ms - cache.base_ms_ < 60000ULL) {
+                    next = cache.base_counter_ + (epoch_ms - cache.base_ms_ + 1ULL) * cache.ticks_per_ms_;
                 }
                 if (next <= counter) {
-                    next = counter + current.ticks_per_ms_;
+                    next = counter + cache.ticks_per_ms_;
+                }
+                if (cache.lease_end_counter_ > counter && next > cache.lease_end_counter_) {
+                    next = cache.lease_end_counter_;
                 }
                 cache.next_ms_counter_ = next;
                 return epoch_ms;
@@ -445,6 +473,29 @@ namespace bq {
         bq_forceinline bool fast_clock_read_epoch_ms(fast_clock_thread_cache& cache, uint64_t& out_epoch_ms)
         {
             return fast_clock_read_epoch_ms(cache, fast_clock_sync_epoch_ns, out_epoch_ms);
+        }
+
+        // As above, and out_new_ms says whether this read stepped to a new millisecond, which a caller can
+        // use to run checks once per millisecond instead of on every read.
+        bq_forceinline bool fast_clock_read_epoch_ms(fast_clock_thread_cache& cache, uint64_t& out_epoch_ms, bool& out_new_ms)
+        {
+#if defined(BQ_FAST_CLOCK_SUPPORTED)
+            const uint64_t counter = fast_clock_detail::read_counter();
+            BQ_LIKELY_IF(counter < cache.next_ms_counter_)
+            {
+                out_new_ms = false;
+                out_epoch_ms = cache.epoch_ms_;
+                return true;
+            }
+            out_new_ms = true;
+            out_epoch_ms = fast_clock_detail::advance(cache, counter, fast_clock_sync_epoch_ns);
+            return out_epoch_ms != 0;
+#else
+            out_new_ms = true;
+            (void)cache;
+            (void)out_epoch_ms;
+            return false;
+#endif
         }
 
         // Keeps the anchor fresh for threads that read the clock rarely. The log worker calls this on

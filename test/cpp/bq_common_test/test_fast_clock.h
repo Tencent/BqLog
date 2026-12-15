@@ -49,6 +49,7 @@ namespace bq {
             static void force_resync(bq::platform::fast_clock_thread_cache& cache)
             {
                 cache.next_ms_counter_ = 0;
+                cache.lease_end_counter_ = 0;
                 bq::platform::fast_clock_expire_anchor();
             }
 
