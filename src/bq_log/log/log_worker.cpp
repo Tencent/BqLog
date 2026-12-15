@@ -88,6 +88,9 @@ namespace bq {
 #endif
         manager_ = &log_manager::instance();
         while (true) {
+            // The logging threads read this clock, so keeping its anchor fresh here is what keeps the
+            // system clock off them.
+            bq::platform::fast_clock_keep_fresh();
             // force flush process
             if (wait_flag_.load(platform::memory_order::acquire)) {
                 // make sure force flush is fully processed.

@@ -9,7 +9,10 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  */
 #pragma once
-// Per-thread hardware counter clock, re-anchored to the wall clock every BQ_FAST_CLOCK_RESYNC_INTERVAL_MS.
+// Hardware counter clock. The counter is anchored to the wall clock once per lease and published as
+// one snapshot; a read then only multiplies and adds, and never calls into the system clock. The
+// lease is re-taken by whoever finds it expired, or by the log worker, so a process that logs does
+// not read the system clock on its logging threads at all.
 #include "bq_common/bq_common_public_include.h"
 #include "bq_common/platform/atomic/atomic.h"
 #if defined(BQ_MSVC) && !defined(BQ_MODULE_SYSTEM_HEADERS_PREINCLUDED)
@@ -24,7 +27,9 @@
 #define BQ_ARM64_SYSREG_CNTFRQ 0x5F00
 #endif
 
-// Must be the same in every translation unit of a module.
+// The lease of one anchor, in milliseconds: how long the wall clock read behind it is allowed to be.
+// A wall clock correction is followed within this period. Must be the same in every translation unit
+// of a module.
 #ifndef BQ_FAST_CLOCK_RESYNC_INTERVAL_MS
 #define BQ_FAST_CLOCK_RESYNC_INTERVAL_MS 1000
 #endif
@@ -36,48 +41,107 @@
 namespace bq {
     BQ_MODULE_EXPORT_BEGIN
     namespace platform {
-        // Zero initialized. epoch_ms_ is current until the counter reaches next_ms_counter_.
+        // Per-thread state. Zero initialized. A read touches the two counters only; everything else
+        // lives in the shared anchor, so a thread that logs pays no more than before.
         struct fast_clock_thread_cache {
-            uint64_t next_ms_counter_;
-            uint64_t epoch_ms_;
-            uint64_t resync_counter_;
-            uint64_t base_counter_;
-            uint64_t base_epoch_ms_;
-            uint64_t base_ms_fraction_; // 64-bit binary fraction
-            uint64_t ms_mul_; // ms per tick, 64-bit binary fraction
-            uint64_t last_sync_wall_ns_;
-            uint32_t rate_mismatches_;
+            uint64_t next_ms_counter_; // recompute the millisecond once the counter reaches this
+            uint64_t epoch_ms_; // last millisecond handed out; the next one never goes below it
+            uint32_t renewals_; // how often this thread re-took the anchor (diagnostics)
             uint32_t reserved_;
         };
 
+        // The clock as a whole, for tests and for support.
+        struct fast_clock_stats {
+            uint64_t renewals_; // anchors taken
+            uint64_t failed_renewals_; // times an anchor could not be taken
+            uint64_t unavailable_reads_; // reads answered by the caller's fallback
+            uint64_t rate_mismatches_; // anchors whose rate disagreed with the previous one
+        };
+
         namespace fast_clock_detail {
-            // Constants rather than variables: a namespace scope constant has internal
-            // linkage and may not be part of a module interface, while a constexpr function
-            // is implicitly inline and externally linked on every standard we support.
             constexpr uint64_t ns_per_ms() { return 1000000ULL; }
             constexpr uint64_t ns_per_second() { return 1000000000ULL; }
             constexpr uint64_t max_backward_hold_ms() { return 1000; }
             constexpr uint64_t frequency_measure_window_ns() { return 20 * ns_per_ms(); }
             constexpr uint64_t frequency_settled_window_ns() { return 2000 * ns_per_ms(); }
-            constexpr uint64_t unsettled_resync_interval_ms() { return 50; }
             constexpr uint32_t max_sync_attempts() { return 4; }
-            constexpr uint32_t max_rate_mismatches() { return 3; }
+            // A lease is shortened to this while the counter and the wall clock disagree, so a counter
+            // that steps is corrected quickly; a wall clock step disagrees once and restores it.
+            constexpr uint64_t unstable_lease_ms() { return 10; }
+            // Startup: the frequency needs a window before it can be measured, and until then no anchor
+            // can be published. Retries back off in counter ticks, so that window costs a few dozen
+            // system clock reads instead of one per log call.
+            constexpr uint64_t retry_ticks_first() { return 256ULL; }
+            constexpr uint64_t retry_ticks_max() { return 1ULL << 18; }
+
+            // The anchor, its lease, and the state of the one thread re-taking it.
+            enum anchor_field {
+                f_counter_frequency = 0, // ticks per second, 0 until measured
+                f_base_counter, // counter at the anchor
+                f_base_ms, // wall clock milliseconds at the anchor
+                f_base_ms_fraction, // sub-millisecond part at the anchor, 2^-64 of a millisecond
+                f_ms_mul, // milliseconds per tick, 2^-64 binary fraction
+                f_ticks_per_ms, // counter ticks per millisecond
+                f_lease_end_counter, // re-take the anchor once the counter reaches this
+                f_count
+            };
+
+            struct anchor {
+                uint64_t counter_frequency_;
+                uint64_t base_counter_;
+                uint64_t base_ms_;
+                uint64_t base_ms_fraction_;
+                uint64_t ms_mul_;
+                uint64_t ticks_per_ms_;
+                uint64_t lease_end_counter_;
+            };
 
             template <typename T = void>
-            struct shared_state {
-                static atomic_trivially_constructible<uint64_t> counter_frequency_;
-                static atomic_trivially_constructible<uint64_t> measure_counter_;
-                static atomic_trivially_constructible<uint64_t> measure_wall_ns_;
-                static atomic_trivially_constructible<uint32_t> untrusted_;
+            struct anchor_state {
+                static atomic_trivially_constructible<uint32_t> version_; // odd while publishing
+                static atomic_trivially_constructible<uint64_t> field_[f_count];
+                static atomic_trivially_constructible<uint32_t> guard_; // 1 while one thread re-takes it
+                static atomic_trivially_constructible<uint64_t> retry_ticks_;
+                static atomic_trivially_constructible<uint64_t> renewals_;
+                static atomic_trivially_constructible<uint64_t> failed_renewals_;
+                static atomic_trivially_constructible<uint64_t> unavailable_reads_;
+                static atomic_trivially_constructible<uint64_t> rate_mismatches_;
             };
             template <typename T>
-            atomic_trivially_constructible<uint64_t> shared_state<T>::counter_frequency_;
+            atomic_trivially_constructible<uint32_t> anchor_state<T>::version_;
             template <typename T>
-            atomic_trivially_constructible<uint64_t> shared_state<T>::measure_counter_;
+            atomic_trivially_constructible<uint64_t> anchor_state<T>::field_[f_count];
             template <typename T>
-            atomic_trivially_constructible<uint64_t> shared_state<T>::measure_wall_ns_;
+            atomic_trivially_constructible<uint32_t> anchor_state<T>::guard_;
             template <typename T>
-            atomic_trivially_constructible<uint32_t> shared_state<T>::untrusted_;
+            atomic_trivially_constructible<uint64_t> anchor_state<T>::retry_ticks_;
+            template <typename T>
+            atomic_trivially_constructible<uint64_t> anchor_state<T>::renewals_;
+            template <typename T>
+            atomic_trivially_constructible<uint64_t> anchor_state<T>::failed_renewals_;
+            template <typename T>
+            atomic_trivially_constructible<uint64_t> anchor_state<T>::unavailable_reads_;
+            template <typename T>
+            atomic_trivially_constructible<uint64_t> anchor_state<T>::rate_mismatches_;
+
+            // Inputs of the frequency measurement, written only under the guard.
+            template <typename T = void>
+            struct frequency_state {
+                static atomic_trivially_constructible<uint64_t> measured_;
+                static atomic_trivially_constructible<uint64_t> measure_counter_;
+                static atomic_trivially_constructible<uint64_t> measure_wall_ns_;
+            };
+            template <typename T>
+            atomic_trivially_constructible<uint64_t> frequency_state<T>::measured_;
+            template <typename T>
+            atomic_trivially_constructible<uint64_t> frequency_state<T>::measure_counter_;
+            template <typename T>
+            atomic_trivially_constructible<uint64_t> frequency_state<T>::measure_wall_ns_;
+
+            bq_forceinline void count(atomic_trivially_constructible<uint64_t>& counter)
+            {
+                counter.store_relaxed(counter.load_relaxed() + 1);
+            }
 
             bq_forceinline uint64_t read_counter()
             {
@@ -104,11 +168,15 @@ namespace bq {
 #endif
             }
 
-            // x86 has no portable TSC frequency: measured from the first anchor, refined until the span reaches 2 s.
+            // x86 has no portable TSC frequency: measured from the first anchor, refined until the span
+            // reaches 2 s. arm64 reads it from a register. Called only under the guard.
             inline uint64_t counter_frequency(uint64_t counter, uint64_t wall_ns, bool& out_settled)
             {
-                typedef shared_state<> s;
-                uint64_t frequency = s::counter_frequency_.load_relaxed();
+                typedef frequency_state<> s;
+                uint64_t frequency = anchor_state<>::field_[f_counter_frequency].load_relaxed();
+                if (frequency == 0) {
+                    frequency = s::measured_.load_relaxed();
+                }
                 out_settled = true;
 #if defined(BQ_ARM_64) || defined(BQ_IOS)
                 if (frequency) {
@@ -120,7 +188,7 @@ namespace bq {
                 // (ns = ticks * numer / denom, hence ticks per second = 1e9 * denom / numer).
                 mach_timebase_info_data_t timebase;
                 if (mach_timebase_info(&timebase) != 0 || timebase.numer == 0 || timebase.denom == 0) {
-                    return 0; // resync() falls back to the system clock
+                    return 0; // the caller falls back to the system clock
                 }
                 frequency = static_cast<uint64_t>(static_cast<double>(ns_per_second()) * static_cast<double>(timebase.denom) / static_cast<double>(timebase.numer));
 #elif defined(BQ_GCC) || defined(BQ_CLANG)
@@ -131,11 +199,11 @@ namespace bq {
                 (void)counter;
                 (void)wall_ns;
 #else
-                const uint64_t measure_wall_ns = s::measure_wall_ns_.load_acquire();
+                const uint64_t measure_wall_ns = s::measure_wall_ns_.load_relaxed();
                 if (measure_wall_ns == 0) {
                     uint64_t expected = 0;
                     if (s::measure_counter_.compare_exchange_strong(expected, counter, memory_order::relaxed, memory_order::relaxed)) {
-                        s::measure_wall_ns_.store_release(wall_ns);
+                        s::measure_wall_ns_.store_relaxed(wall_ns);
                     }
                     return 0;
                 }
@@ -149,95 +217,184 @@ namespace bq {
                 }
                 frequency = static_cast<uint64_t>(static_cast<double>(counter - measure_counter) * static_cast<double>(ns_per_second()) / static_cast<double>(wall_ns - measure_wall_ns));
 #endif
-                s::counter_frequency_.store_relaxed(frequency);
+                s::measured_.store_relaxed(frequency);
                 return frequency;
             }
 
-            inline bool resync_failed(fast_clock_thread_cache& cache)
+            // A reader never waits for a publisher: it retries once, then reports failure and the caller
+            // keeps the millisecond it already had.
+            inline bool load_anchor(anchor& out)
             {
-                cache.next_ms_counter_ = 0;
-                cache.resync_counter_ = 0;
+                for (uint32_t attempt = 0; attempt < 2; ++attempt) {
+                    const uint32_t before = anchor_state<>::version_.load_acquire();
+                    if ((before & 1U) != 0U) {
+                        continue;
+                    }
+                    uint64_t value[f_count];
+                    for (uint32_t i = 0; i < static_cast<uint32_t>(f_count); ++i) {
+                        value[i] = anchor_state<>::field_[i].load_relaxed();
+                    }
+                    if (anchor_state<>::version_.load_acquire() != before) {
+                        continue;
+                    }
+                    out.counter_frequency_ = value[f_counter_frequency];
+                    out.base_counter_ = value[f_base_counter];
+                    out.base_ms_ = value[f_base_ms];
+                    out.base_ms_fraction_ = value[f_base_ms_fraction];
+                    out.ms_mul_ = value[f_ms_mul];
+                    out.ticks_per_ms_ = value[f_ticks_per_ms];
+                    out.lease_end_counter_ = value[f_lease_end_counter];
+                    return true;
+                }
                 return false;
             }
 
-            template <typename SYNC>
-            bq_noinline bool resync(fast_clock_thread_cache& cache, const SYNC& sync)
+            inline void publish_anchor(const anchor& in)
             {
-                if (shared_state<>::untrusted_.load_relaxed()) {
-                    return resync_failed(cache);
+                const uint32_t version = anchor_state<>::version_.load_relaxed();
+                anchor_state<>::version_.store_release(version + 1U);
+                anchor_state<>::field_[f_counter_frequency].store_relaxed(in.counter_frequency_);
+                anchor_state<>::field_[f_base_counter].store_relaxed(in.base_counter_);
+                anchor_state<>::field_[f_base_ms].store_relaxed(in.base_ms_);
+                anchor_state<>::field_[f_base_ms_fraction].store_relaxed(in.base_ms_fraction_);
+                anchor_state<>::field_[f_ms_mul].store_relaxed(in.ms_mul_);
+                anchor_state<>::field_[f_ticks_per_ms].store_relaxed(in.ticks_per_ms_);
+                anchor_state<>::field_[f_lease_end_counter].store_relaxed(in.lease_end_counter_);
+                anchor_state<>::version_.store_release(version + 2U);
+            }
+
+            inline uint64_t ms_fraction(uint64_t ns)
+            {
+                return static_cast<uint64_t>(static_cast<double>(ns) * (18446744073709551616.0 / static_cast<double>(ns_per_ms())));
+            }
+
+            // Takes an anchor from the wall clock. Returns false when the counter is not usable yet or
+            // another thread is already taking one; both leave the current anchor in place.
+            template <typename SYNC>
+            inline bool renew_anchor(uint64_t counter, const SYNC& sync, uint64_t& out_lease_ms)
+            {
+                uint32_t expected = 0;
+                if (!anchor_state<>::guard_.compare_exchange_strong(expected, 1U, memory_order::acquire, memory_order::relaxed)) {
+                    return false;
                 }
-                // a preemption inside the bracket would offset every timestamp until the next resync
-                const uint64_t known_frequency = shared_state<>::counter_frequency_.load_relaxed();
-                const uint64_t good_width = known_frequency ? known_frequency / 20000 : 0; // 50 us
-                uint64_t counter = 0;
-                uint64_t wall_ns = 0;
+                anchor previous = {};
+                const bool have_previous = load_anchor(previous);
+                // A preemption inside the bracket dates the anchor by half of it, so the tightest of a few
+                // attempts is kept. One bracket wider than a millisecond is worse than the anchor already in
+                // use: it would introduce more error than the drift of the old one.
+                const uint64_t good_width = previous.counter_frequency_ ? previous.counter_frequency_ / 20000 : 0; // 50 us
                 uint64_t best_width = UINT64_MAX;
+                uint64_t at = 0;
+                uint64_t wall_ns = 0;
                 for (uint32_t attempt = 0; attempt < max_sync_attempts() && best_width > good_width; ++attempt) {
-                    const uint64_t counter_before = read_counter();
-                    uint64_t attempt_wall_ns;
+                    const uint64_t before = read_counter();
+                    uint64_t attempt_wall_ns = 0;
                     if (!sync(attempt_wall_ns)) {
-                        return resync_failed(cache);
+                        break;
                     }
-                    const uint64_t width = read_counter() - counter_before;
+                    const uint64_t width = read_counter() - before;
                     if (width < best_width) {
                         best_width = width;
-                        counter = counter_before + (width >> 1);
+                        at = before + (width >> 1);
                         wall_ns = attempt_wall_ns;
                     }
                 }
-                bool frequency_settled;
-                const uint64_t frequency = counter_frequency(counter, wall_ns, frequency_settled);
-                if (frequency < 1000000ULL) {
-                    return resync_failed(cache);
-                }
-                if (cache.last_sync_wall_ns_ && wall_ns > cache.last_sync_wall_ns_ && counter > cache.base_counter_) {
-                    const double expected_ticks = static_cast<double>(wall_ns - cache.last_sync_wall_ns_) * static_cast<double>(frequency) / static_cast<double>(ns_per_second());
-                    const double ticks = static_cast<double>(counter - cache.base_counter_);
-                    const double tolerance = expected_ticks * 0.01 + static_cast<double>(frequency) / 10000.0;
-                    if (ticks > expected_ticks + tolerance || ticks < expected_ticks - tolerance) {
-                        // once is a wall clock step, repeatedly is a wrong frequency
-                        if (++cache.rate_mismatches_ >= max_rate_mismatches()) {
-                            shared_state<>::untrusted_.store_relaxed(1);
-                            return resync_failed(cache);
+                bool published = false;
+                if (best_width != UINT64_MAX) {
+                    bool frequency_settled = true;
+                    const uint64_t frequency = counter_frequency(at, wall_ns, frequency_settled);
+                    const uint64_t max_width = frequency ? frequency / 1000ULL : 0;
+                    if (frequency >= 1000000ULL && best_width <= max_width) {
+                        anchor next;
+                        next.counter_frequency_ = frequency;
+                        next.base_counter_ = at;
+                        next.base_ms_ = wall_ns / ns_per_ms();
+                        next.base_ms_fraction_ = ms_fraction(wall_ns % ns_per_ms());
+                        next.ms_mul_ = static_cast<uint64_t>(18446744073709551616.0 * 1000.0 / static_cast<double>(frequency));
+                        next.ticks_per_ms_ = frequency / 1000ULL;
+                        if (next.ticks_per_ms_ == 0) {
+                            next.ticks_per_ms_ = 1;
                         }
-                    } else {
-                        cache.rate_mismatches_ = 0;
+                        uint64_t lease_ms = BQ_FAST_CLOCK_RESYNC_INTERVAL_MS;
+                        if (have_previous && previous.counter_frequency_ != 0 && next.base_counter_ > previous.base_counter_
+                            && next.base_ms_ >= previous.base_ms_) {
+                            uint64_t expected_ms = 0;
+                            bq::bq_umul128(next.base_counter_ - previous.base_counter_, previous.ms_mul_, expected_ms);
+                            const uint64_t actual_ms = next.base_ms_ - previous.base_ms_;
+                            const uint64_t tolerance = expected_ms / 100 + 1; // 1%, plus the rounding of both anchors
+                            if (actual_ms > expected_ms + tolerance || expected_ms > actual_ms + tolerance) {
+                                count(anchor_state<>::rate_mismatches_);
+                                lease_ms = unstable_lease_ms();
+                            }
+                        }
+                        next.lease_end_counter_ = at + frequency * lease_ms / 1000ULL;
+                        publish_anchor(next);
+                        anchor_state<>::retry_ticks_.store_relaxed(0);
+                        count(anchor_state<>::renewals_);
+                        out_lease_ms = lease_ms;
+                        published = true;
                     }
                 }
-                cache.base_counter_ = counter;
-                cache.base_epoch_ms_ = wall_ns / ns_per_ms();
-                cache.base_ms_fraction_ = static_cast<uint64_t>(static_cast<double>(wall_ns % ns_per_ms()) * (18446744073709551616.0 / static_cast<double>(ns_per_ms())));
-                cache.ms_mul_ = static_cast<uint64_t>(18446744073709551616.0 * 1000.0 / static_cast<double>(frequency));
-                const uint64_t interval_ms = (frequency_settled || BQ_FAST_CLOCK_RESYNC_INTERVAL_MS < unsettled_resync_interval_ms())
-                    ? static_cast<uint64_t>(BQ_FAST_CLOCK_RESYNC_INTERVAL_MS)
-                    : unsettled_resync_interval_ms();
-                cache.resync_counter_ = counter + frequency * interval_ms / 1000ULL;
-                cache.last_sync_wall_ns_ = wall_ns;
-                return true;
+                if (!published) {
+                    // Back off in counter ticks, and keep the current anchor with the lease already expired
+                    // so that the next read retries after the backoff rather than immediately.
+                    uint64_t retry = anchor_state<>::retry_ticks_.load_relaxed();
+                    retry = retry ? retry * 2 : retry_ticks_first();
+                    if (retry > retry_ticks_max()) {
+                        retry = retry_ticks_max();
+                    }
+                    anchor_state<>::retry_ticks_.store_relaxed(retry);
+                    if (have_previous) {
+                        anchor keep = previous;
+                        keep.lease_end_counter_ = (counter > keep.base_counter_ ? counter : keep.base_counter_) + retry;
+                        publish_anchor(keep);
+                    }
+                    count(anchor_state<>::failed_renewals_);
+                }
+                anchor_state<>::guard_.store_release(0);
+                return published;
             }
 
-            // 0: counter unusable
+            // Brings a thread's cache up to the anchor and returns its millisecond, or 0 when there is no
+            // usable anchor yet and the caller has to fall back to the system clock.
             template <typename SYNC>
             inline uint64_t advance(fast_clock_thread_cache& cache, uint64_t counter, const SYNC& sync)
             {
-                // below the anchor: moved to a core whose counter is behind
-                BQ_UNLIKELY_IF((counter >= cache.resync_counter_) | (counter < cache.base_counter_))
-                {
-                    if (!resync(cache, sync)) {
+                anchor current;
+                bool usable = load_anchor(current) && current.counter_frequency_ != 0;
+                if (!usable || counter >= current.lease_end_counter_) {
+                    // Take a new anchor before computing, so the read that notices the expiry is also the
+                    // read that returns the new wall clock. A failed renewal keeps the one in use.
+                    uint64_t lease_ms = 0;
+                    if (renew_anchor(counter, sync, lease_ms)) {
+                        ++cache.renewals_;
+                        usable = load_anchor(current) && current.counter_frequency_ != 0;
+                    }
+                    if (!usable) {
+                        count(anchor_state<>::unavailable_reads_);
                         return 0;
                     }
-                    counter = cache.base_counter_;
                 }
-                uint64_t whole_ms;
-                const uint64_t fraction = bq::bq_umul128(counter - cache.base_counter_, cache.ms_mul_, whole_ms);
-                const uint64_t sum = fraction + cache.base_ms_fraction_;
-                uint64_t epoch_ms = cache.base_epoch_ms_ + whole_ms + (sum < fraction ? 1U : 0U);
+                if (counter < current.base_counter_) {
+                    // below the anchor: moved to a core whose counter is behind
+                    counter = current.base_counter_;
+                }
+                uint64_t whole_ms = 0;
+                const uint64_t fraction = bq::bq_umul128(counter - current.base_counter_, current.ms_mul_, whole_ms);
+                const uint64_t sum = fraction + current.base_ms_fraction_;
+                uint64_t epoch_ms = current.base_ms_ + whole_ms + (sum < fraction ? 1ULL : 0ULL);
                 if (epoch_ms < cache.epoch_ms_ && cache.epoch_ms_ - epoch_ms <= max_backward_hold_ms()) {
                     epoch_ms = cache.epoch_ms_;
                 }
-                const uint64_t boundary = counter + (~sum) / cache.ms_mul_ + 1;
-                cache.next_ms_counter_ = boundary < cache.resync_counter_ ? boundary : cache.resync_counter_;
                 cache.epoch_ms_ = epoch_ms;
+                uint64_t next = 0;
+                if (epoch_ms >= current.base_ms_ && epoch_ms - current.base_ms_ < 60000ULL) {
+                    next = current.base_counter_ + (epoch_ms - current.base_ms_ + 1ULL) * current.ticks_per_ms_;
+                }
+                if (next <= counter) {
+                    next = counter + current.ticks_per_ms_;
+                }
+                cache.next_ms_counter_ = next;
                 return epoch_ms;
             }
         }
@@ -288,6 +445,46 @@ namespace bq {
         bq_forceinline bool fast_clock_read_epoch_ms(fast_clock_thread_cache& cache, uint64_t& out_epoch_ms)
         {
             return fast_clock_read_epoch_ms(cache, fast_clock_sync_epoch_ns, out_epoch_ms);
+        }
+
+        // Keeps the anchor fresh for threads that read the clock rarely. The log worker calls this on
+        // every wake-up, which is what keeps the system clock off the logging threads.
+        inline void fast_clock_keep_fresh()
+        {
+#if defined(BQ_FAST_CLOCK_SUPPORTED)
+            fast_clock_detail::anchor current;
+            if (!fast_clock_detail::load_anchor(current)) {
+                return;
+            }
+            const uint64_t counter = fast_clock_detail::read_counter();
+            // Refresh at the half way point: a renewer that ran at the lease period itself would always
+            // lose the race with the readers, which is the whole cost this avoids.
+            if (current.lease_end_counter_ > current.base_counter_) {
+                if (counter < current.base_counter_ + (current.lease_end_counter_ - current.base_counter_) / 2) {
+                    return;
+                }
+            }
+            uint64_t lease_ms = 0;
+            fast_clock_detail::renew_anchor(counter, fast_clock_sync_epoch_ns, lease_ms);
+#endif
+        }
+
+        // Expires the lease so that the next read re-takes the anchor. For tests.
+        inline void fast_clock_expire_anchor()
+        {
+            fast_clock_detail::anchor current;
+            if (fast_clock_detail::load_anchor(current)) {
+                current.lease_end_counter_ = 0;
+                fast_clock_detail::publish_anchor(current);
+            }
+        }
+
+        inline void fast_clock_get_stats(fast_clock_stats& out_stats)
+        {
+            out_stats.renewals_ = fast_clock_detail::anchor_state<>::renewals_.load_relaxed();
+            out_stats.failed_renewals_ = fast_clock_detail::anchor_state<>::failed_renewals_.load_relaxed();
+            out_stats.unavailable_reads_ = fast_clock_detail::anchor_state<>::unavailable_reads_.load_relaxed();
+            out_stats.rate_mismatches_ = fast_clock_detail::anchor_state<>::rate_mismatches_.load_relaxed();
         }
     }
     BQ_MODULE_EXPORT_END

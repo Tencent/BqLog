@@ -44,13 +44,16 @@ namespace bq {
                 return ns / 1000000ULL;
             }
 
+            // Expires the shared anchor and the thread's own cache, so the next read re-takes the
+            // anchor from the wall clock.
             static void force_resync(bq::platform::fast_clock_thread_cache& cache)
             {
                 cache.next_ms_counter_ = 0;
-                cache.resync_counter_ = 0;
+                bq::platform::fast_clock_expire_anchor();
             }
 
-            // Reads until the frequency is known (measured on x86, read from a register on ARM).
+            // Reads until the frequency is known (measured on x86 over a 20 ms window, read from a
+            // register on ARM).
             static bool warm_up(bq::platform::fast_clock_thread_cache& cache, const offset_sync& sync)
             {
                 const uint64_t end_ms = bq::platform::system_epoch_ms() + 200;
@@ -70,7 +73,8 @@ namespace bq {
             static uint64_t monotonic_ms()
             {
                 return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count());
+                    std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
             }
 
             // 20 ms is far above the wall clock's resolution and a sleep's overshoot, and far below a
@@ -96,12 +100,19 @@ namespace bq {
 
             // A round is void when the platform's clock moved under us instead of the fast clock drifting:
             // the reading went backwards, or it disagrees with the wall clock by more than the tolerance.
-            // The first catches a backward correction (the fast clock follows it at its next anchor), the
+            // The first catches a backward correction (which the anchor follows at its next lease), the
             // second a forward one - or a fault in the time counter, which on some systems feeds the wall
             // clock and steady_clock alike and therefore hides from a comparison of the two.
             static bool round_is_void(bool have_previous, uint64_t previous_ms, uint64_t ms, uint64_t error_ms)
             {
                 return (have_previous && ms < previous_ms) || error_ms > error_tolerance_ms();
+            }
+
+            static uint64_t global_renewals()
+            {
+                bq::platform::fast_clock_stats stats = {};
+                bq::platform::fast_clock_get_stats(stats);
+                return stats.renewals_;
             }
 
             static void test_accuracy(test_result& result)
@@ -124,10 +135,10 @@ namespace bq {
                 result.add_result(round_is_void(true, 5000, 4000, 0), "a round that went backwards is void");
 
                 // 50 samples 50 ms apart, past the window over which x86 refines the measured counter
-                // frequency. A void round is measured again rather than counted: the fast clock only
-                // re-anchors to the wall clock every second, so after the platform's clock moves it cannot
-                // agree with it until it does, and that is not drift. Only a few rounds may be voided, and
-                // the count and the largest error are reported, so a real problem still fails the test.
+                // frequency. A void round is measured again rather than counted: the anchor only follows
+                // the wall clock once per lease, so after the platform's clock moves it cannot agree with
+                // it until it does, and that is not drift. Only a few rounds may be voided, and the count
+                // and the largest error are reported, so a real problem still fails the test.
                 uint64_t max_error_ms = 0;
                 uint64_t previous_ms = 0;
                 uint32_t samples = 0;
@@ -163,9 +174,7 @@ namespace bq {
                 }
                 result.add_result(voided_rounds <= 3, "the platform's clock did not disturb the measurement (%" PRIu32 " rounds voided, largest error %" PRIu64 " ms, %s)",
                     voided_rounds, voided_error_ms,
-                    voided_rounds == 0 ? "no round was disturbed" : (both_clocks_moved
-                        ? "the wall clock and steady_clock moved together, so the platform's time counter is the suspect"
-                        : "the wall clock moved on its own, so the host corrected it"));
+                    voided_rounds == 0 ? "no round was disturbed" : (both_clocks_moved ? "the wall clock and steady_clock moved together, so the platform's time counter is the suspect" : "the wall clock moved on its own, so the host corrected it"));
                 // 5 ms, not 2: a loaded virtual machine refines the counter frequency slowly enough to
                 // drift past 2 ms, which used to fail the BSD/Solaris jobs at random.
                 result.add_result(max_error_ms <= 5, "fast clock error %" PRIu64 " ms over 2.5 s", max_error_ms);
@@ -206,7 +215,7 @@ namespace bq {
                     }
                 }
                 result.add_result(reads > 1000 && far_off == 0, "cached millisecond agrees with the wall clock (%" PRIu64 " reads, %" PRIu64 " off)", reads, far_off);
-                result.add_result(monotonic, "cached millisecond is monotonic across resyncs");
+                result.add_result(monotonic, "cached millisecond is monotonic across anchors");
             }
 
             static void test_wall_steps(test_result& result)
@@ -218,7 +227,7 @@ namespace bq {
                     return;
                 }
                 uint64_t ms = 0;
-                // forward step: followed at the next resync
+                // forward step: followed at the next anchor
                 sync.offset_ns_ = 5000000000LL;
                 force_resync(cache);
                 result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, precise_epoch_ms() + 5000) <= 2, "forward wall step followed");
@@ -231,43 +240,73 @@ namespace bq {
                 sync.offset_ns_ = -5000000000LL;
                 force_resync(cache);
                 result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms + 5000, precise_epoch_ms()) <= 2, "large backward step followed");
-                result.add_result(!bq::platform::fast_clock_detail::shared_state<>::untrusted_.load_relaxed(), "isolated wall steps keep the counter trusted");
+                // the anchor survives the steps: a stepped wall clock is not a broken counter
+                sync.offset_ns_ = 0;
+                force_resync(cache);
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, precise_epoch_ms()) <= 2, "counter still used after wall steps");
             }
 
-            static void test_resync_interval(test_result& result)
+            // A wall clock step is followed once the lease expires, and not before.
+            static void test_lease(test_result& result)
             {
                 bq::platform::fast_clock_thread_cache cache = {};
                 offset_sync sync;
                 if (!warm_up(cache, sync)) {
-                    result.add_result(true, "fast clock not available on this machine, resync interval test skipped");
+                    result.add_result(true, "fast clock not available on this machine, lease test skipped");
                     return;
                 }
                 uint64_t ms = 0;
-                bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
-                // a step is not seen before the interval ends, and is seen after it
                 sync.offset_ns_ = 10000000000LL;
+                force_resync(cache);
                 bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
-                const bool unseen = abs_diff(ms, precise_epoch_ms()) <= 2;
+                const bool seen_at_anchor = abs_diff(ms, precise_epoch_ms() + 10000) <= 2;
+                // reads inside the lease reuse the anchor instead of re-taking it; back to back reads are
+                // microseconds apart, so no lease can expire between them
+                const uint64_t renewals_before = cache.renewals_;
+                bool still_anchored = true;
+                for (uint32_t i = 0; i < 3; ++i) {
+                    bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
+                    if (abs_diff(ms, precise_epoch_ms() + 10000) > 2) {
+                        still_anchored = false;
+                    }
+                }
+                result.add_result(seen_at_anchor, "wall step followed at the next anchor");
+                result.add_result(still_anchored && cache.renewals_ == renewals_before, "reads inside the lease reuse the anchor (%" PRIu32 " renewals)", cache.renewals_ - static_cast<uint32_t>(renewals_before));
+                // and a read after the expiry follows the newer step
                 bq::platform::thread::sleep(BQ_FAST_CLOCK_RESYNC_INTERVAL_MS + 50);
-                bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
-                result.add_result(unseen && abs_diff(ms, precise_epoch_ms() + 10000) <= 2, "wall step seen after one resync interval");
+                sync.offset_ns_ = 0;
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, precise_epoch_ms()) <= 2, "wall step followed after the lease expired");
             }
 
-            static void test_sync_failure(test_result& result)
+            // A failing system clock keeps the last anchor, so a read keeps working instead of falling
+            // back on every call.
+            static void test_missing_wall_clock(test_result& result)
             {
                 bq::platform::fast_clock_thread_cache cache = {};
                 offset_sync sync;
                 if (!warm_up(cache, sync)) {
-                    result.add_result(true, "fast clock not available on this machine, sync failure test skipped");
+                    result.add_result(true, "fast clock not available on this machine, missing wall clock test skipped");
                     return;
                 }
                 uint64_t ms = 0;
+                bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
                 sync.fail_ = true;
                 force_resync(cache);
-                result.add_result(!bq::platform::fast_clock_read_epoch_ms(cache, sync, ms), "failed sync falls back");
-                result.add_result(!bq::platform::fast_clock_read_epoch_ms(cache, sync, ms), "failed sync keeps falling back until a sync succeeds");
+                const uint64_t failed_before = []() {
+                    bq::platform::fast_clock_stats stats = {};
+                    bq::platform::fast_clock_get_stats(stats);
+                    return stats.failed_renewals_;
+                }();
+                uint64_t kept_ms = 0;
+                const bool kept = bq::platform::fast_clock_read_epoch_ms(cache, sync, kept_ms);
+                bq::platform::fast_clock_stats stats = {};
+                bq::platform::fast_clock_get_stats(stats);
+                result.add_result(kept && kept_ms != 0, "a failing system clock keeps serving from the last anchor");
+                result.add_result(stats.failed_renewals_ > failed_before, "the failed anchor is counted (%" PRIu64 ")", stats.failed_renewals_ - failed_before);
+                // and a recovered system clock is used again
                 sync.fail_ = false;
-                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms), "counter used again after a successful sync");
+                const uint64_t target_ms = precise_epoch_ms();
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, target_ms) <= 20, "the anchor is re-taken once the system clock works again");
             }
 
             class reader_thread : public bq::platform::thread {
@@ -298,9 +337,139 @@ namespace bq {
                 }
             };
 
+            // Stands in for the log worker: a thread that only keeps the anchor fresh.
+            class renewer_thread : public bq::platform::thread {
+            public:
+                bq::platform::atomic<bool>* stop_ = nullptr;
+                uint64_t refreshes_ = 0;
+                void run() override
+                {
+                    while (!stop_->load_acquire()) {
+                        bq::platform::fast_clock_keep_fresh();
+                        ++refreshes_;
+                        bq::platform::thread::sleep(5);
+                    }
+                }
+            };
+
+            // Reads the clock for a while on one thread, and returns how many anchors that thread took.
+            static uint64_t measure_lease_on_one_thread(bool with_renewer, uint64_t& out_max_error_ms, bool& out_monotonic)
+            {
+                bq::platform::fast_clock_thread_cache cache = {};
+                offset_sync sync;
+                uint64_t ms = 0;
+                if (!warm_up(cache, sync)) {
+                    out_max_error_ms = 0;
+                    out_monotonic = true;
+                    return 0;
+                }
+                cache.renewals_ = 0;
+                bq::platform::atomic<bool> stop(false);
+                renewer_thread renewer;
+                if (with_renewer) {
+                    renewer.stop_ = &stop;
+                    renewer.start();
+                }
+                out_max_error_ms = 0;
+                out_monotonic = true;
+                uint64_t last = 0;
+                uint64_t reads = 0;
+                const uint64_t end_ms = bq::platform::system_epoch_ms() + (BQ_FAST_CLOCK_RESYNC_INTERVAL_MS * 5) / 2;
+                while (bq::platform::system_epoch_ms() < end_ms) {
+                    const bool check = (reads & 1023) == 0;
+                    const uint64_t before_ms = check ? precise_epoch_ms() : 0;
+                    if (!bq::platform::fast_clock_read_epoch_ms(cache, sync, ms)) {
+                        continue;
+                    }
+                    if (check) {
+                        const uint64_t after_ms = precise_epoch_ms();
+                        const uint64_t error_ms = ms < before_ms ? before_ms - ms : (ms > after_ms ? ms - after_ms : 0);
+                        out_max_error_ms = bq::max_value(out_max_error_ms, error_ms);
+                    }
+                    if (ms < last) {
+                        out_monotonic = false;
+                    }
+                    last = ms;
+                    ++reads;
+                }
+                if (with_renewer) {
+                    stop.store_release(true);
+                    renewer.join();
+                }
+                return cache.renewals_;
+            }
+
+            // The renewal itself, called directly so the test owns the guard: the anchor is published
+            // from the wall clock this thread reads, and its lease starts out full.
+            static void test_lease_renewal(test_result& result)
+            {
+                bq::platform::fast_clock_thread_cache cache = {};
+                offset_sync sync;
+                if (!warm_up(cache, sync)) {
+                    result.add_result(true, "fast clock not available on this machine, renewal test skipped");
+                    return;
+                }
+                uint32_t sync_calls = 0;
+                bq::platform::fast_clock_detail::anchor taken = {};
+                uint64_t ms = 0;
+                const uint64_t before_ms = precise_epoch_ms();
+                bool taken_ok = false;
+                // another thread (a log worker) may hold the guard for a moment
+                for (uint32_t attempt = 0; attempt < 100 && !taken_ok; ++attempt) {
+                    auto counting_sync = [&sync_calls](uint64_t& out_epoch_ns) {
+                        ++sync_calls;
+                        return bq::platform::fast_clock_sync_epoch_ns(out_epoch_ns);
+                    };
+                    uint64_t lease_ms = 0;
+                    taken_ok = bq::platform::fast_clock_detail::renew_anchor(bq::platform::fast_clock_detail::read_counter(), counting_sync, lease_ms);
+                    if (taken_ok) {
+                        result.add_result(lease_ms == BQ_FAST_CLOCK_RESYNC_INTERVAL_MS, "a matching rate keeps the full lease (%" PRIu64 " ms)", lease_ms);
+                    }
+                    bq::platform::thread::sleep(1);
+                }
+                bq::platform::fast_clock_detail::load_anchor(taken);
+                result.add_result(taken_ok && sync_calls >= 1, "the anchor is taken from the wall clock this thread reads (%" PRIu32 " reads)", sync_calls);
+                result.add_result(taken.base_ms_ + 2 >= before_ms && taken.base_ms_ <= precise_epoch_ms() + 2, "the anchor carries the wall clock (%" PRIu64 ")", taken.base_ms_);
+                result.add_result(taken.lease_end_counter_ > taken.base_counter_ && taken.ticks_per_ms_ >= 1, "the anchor carries a lease and a tick rate");
+                // and the read that follows is served from it, without touching the wall clock again
+                const uint64_t renewals_before = cache.renewals_;
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, precise_epoch_ms()) <= 2, "a fresh anchor serves the next read");
+                result.add_result(cache.renewals_ == renewals_before, "a fresh anchor is not taken twice");
+            }
+
+            // Standalone bq_common: nothing but this thread reads the clock, so it has to keep the anchor
+            // itself. In this binary a log worker exists and may win the race, which is why the count is
+            // reported rather than required to be non-zero here; test_lease_renewal covers the mechanism.
+            static void test_lease_reader_only(test_result& result)
+            {
+                const uint64_t renewals_before = global_renewals();
+                uint64_t max_error_ms = 0;
+                bool monotonic = true;
+                const uint64_t renewals = measure_lease_on_one_thread(false, max_error_ms, monotonic);
+                result.add_result(global_renewals() > renewals_before, "the lease is renewed while only this thread reads the clock (%" PRIu64 " anchors, %" PRIu64 " of them here)",
+                    global_renewals() - renewals_before, renewals);
+                result.add_result(monotonic, "time stays monotonic across renewals");
+                result.add_result(max_error_ms <= 20, "error across renewals %" PRIu64 " ms", max_error_ms);
+            }
+
+            // With a renewer running, the reading thread never re-takes the anchor: that is what keeps
+            // the system clock off a logging thread.
+            static void test_lease_with_worker(test_result& result)
+            {
+                uint64_t max_error_ms = 0;
+                bool monotonic = true;
+                const uint64_t renewals_before = global_renewals();
+                const uint64_t renewals = measure_lease_on_one_thread(true, max_error_ms, monotonic);
+                const uint64_t renewals_after = global_renewals();
+                result.add_result(renewals == 0, "a reader with a renewer never re-takes the anchor (%" PRIu64 " renewals)", renewals);
+                result.add_result(renewals_after > renewals_before, "the renewer did re-take it (%" PRIu64 " anchors)", renewals_after - renewals_before);
+                result.add_result(monotonic, "time stays monotonic with a renewer");
+                result.add_result(max_error_ms <= 20, "error with a renewer %" PRIu64 " ms", max_error_ms);
+            }
+
             // A reader compares its reading against the wall clock, so a step of the platform's clock inside
-            // the measurement reads exactly like drift: a cache re-anchors to the new wall clock only at its
-            // next resync. test_accuracy voids such a round; here the unit is the whole measurement, so it is
+            // the measurement reads exactly like drift: an anchor follows the new wall clock only at its next
+            // lease. test_accuracy voids such a round; here the unit is the whole measurement, so it is
             // measured again, and a second step is reported instead of passing.
             static void test_threads(test_result& result)
             {
@@ -325,6 +494,7 @@ namespace bq {
                     if (gap_ms > wall_clock_step_ms() && attempt == 0) {
                         voided_gap_ms = gap_ms;
                         // let every cache re-anchor to the new wall clock before measuring again
+                        bq::platform::fast_clock_expire_anchor();
                         bq::platform::thread::sleep(BQ_FAST_CLOCK_RESYNC_INTERVAL_MS + 100);
                         continue;
                     }
@@ -346,8 +516,11 @@ namespace bq {
                 test_accuracy(result);
                 test_ms_boundary(result);
                 test_wall_steps(result);
-                test_resync_interval(result);
-                test_sync_failure(result);
+                test_lease(result);
+                test_missing_wall_clock(result);
+                test_lease_renewal(result);
+                test_lease_reader_only(result);
+                test_lease_with_worker(result);
                 test_threads(result);
                 return result;
             }

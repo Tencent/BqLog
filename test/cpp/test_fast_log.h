@@ -159,6 +159,54 @@ namespace bq {
                 result.add_result(data.find("cat none") == bq::string::npos, "fast category: default category is filtered by the mask");
             }
 
+            // With a log worker alive, the worker keeps the clock's anchor fresh, so a logging thread never
+            // re-takes it: no system clock read on the logging path, in fast mode or in normal mode.
+            static void test_clock_off_logging_thread(test_result& result)
+            {
+                char name[96];
+                snprintf(name, sizeof(name), "fast_mode_clock_%" PRIu64, bq::platform::high_performance_epoch_ms());
+                const bq::string file_name = bq::string("fast_mode_output/") + name;
+                bq::log log = bq::log::create_log(name, (bq::string("log.high_perform_mode_freq_threshold_per_second=1\n") + "appenders_config.test.type=text_file\n" + "appenders_config.test.levels=[all]\n" + "appenders_config.test.file_name=" + file_name + "\n" + "appenders_config.test.base_dir_type=0\n" + "appenders_config.test.enable_rolling_log_file=false\n").c_str());
+                result.add_result(log.is_valid(), "clock test log create");
+                if (!log.is_valid()) {
+                    return;
+                }
+                bq::platform::fast_clock_stats before = {};
+                bq::platform::fast_clock_get_stats(before);
+                uint32_t fast_renewals = 0;
+                uint32_t normal_renewals = 0;
+                uint64_t records = 0;
+                std::thread writer([&]() {
+                    // warm up: the first records of a thread may run before the worker has taken any anchor
+                    for (int32_t i = 0; i < 100; ++i) {
+                        BQ_LOG_FAST_INFO(log, "clock warm {}", i);
+                        log.info("clock warm normal {}", i);
+                    }
+                    bq::platform::thread::sleep(100);
+                    const uint32_t fast_from = bq::fast_inline::get_thread_slot().clock_cache.renewals_;
+                    const uint32_t normal_from = bq::platform::epoch_ms_cache_.renewals_;
+                    const uint64_t end_ms = bq::platform::system_epoch_ms() + (BQ_FAST_CLOCK_RESYNC_INTERVAL_MS * 5) / 2;
+                    while (bq::platform::system_epoch_ms() < end_ms) {
+                        for (int32_t i = 0; i < 64; ++i) {
+                            BQ_LOG_FAST_INFO(log, "clock fast {}", static_cast<int32_t>(records));
+                            log.info("clock normal {}", static_cast<int32_t>(records));
+                            ++records;
+                        }
+                        bq::platform::thread::sleep(1);
+                    }
+                    fast_renewals = bq::fast_inline::get_thread_slot().clock_cache.renewals_ - fast_from;
+                    normal_renewals = bq::platform::epoch_ms_cache_.renewals_ - normal_from;
+                });
+                writer.join();
+                log.force_flush();
+                bq::platform::fast_clock_stats after = {};
+                bq::platform::fast_clock_get_stats(after);
+                result.add_result(fast_renewals == 0, "fast mode logging thread never takes the anchor (%" PRIu32 " renewals, %" PRIu64 " records)", fast_renewals, records);
+                result.add_result(normal_renewals == 0, "normal mode logging thread never takes the anchor (%" PRIu32 " renewals)", normal_renewals);
+                result.add_result(after.renewals_ > before.renewals_, "the worker took it instead (%" PRIu64 " anchors)", after.renewals_ - before.renewals_);
+                result.add_result(after.unavailable_reads_ == before.unavailable_reads_, "no read fell back to the system clock (%" PRIu64 ")", after.unavailable_reads_ - before.unavailable_reads_);
+            }
+
             static void test_inline_wrap(test_result& result)
             {
                 char name[96];
@@ -1450,13 +1498,7 @@ namespace bq {
                 char name[96];
                 snprintf(name, sizeof(name), "fast_mode_live_meta_%" PRIu64, bq::platform::high_performance_epoch_ms());
                 const bq::string file_name = bq::string("fast_mode_output/") + name;
-                bq::log log = bq::log::create_log(name, (bq::string("log.buffer_size=65536\n")
-                    + "log.high_perform_mode_freq_threshold_per_second=1\n"
-                    + "appenders_config.test.type=text_file\n"
-                    + "appenders_config.test.levels=[all]\n"
-                    + "appenders_config.test.file_name=" + file_name + "\n"
-                    + "appenders_config.test.base_dir_type=0\n"
-                    + "appenders_config.test.enable_rolling_log_file=false\n").c_str());
+                bq::log log = bq::log::create_log(name, (bq::string("log.buffer_size=65536\n") + "log.high_perform_mode_freq_threshold_per_second=1\n" + "appenders_config.test.type=text_file\n" + "appenders_config.test.levels=[all]\n" + "appenders_config.test.file_name=" + file_name + "\n" + "appenders_config.test.base_dir_type=0\n" + "appenders_config.test.enable_rolling_log_file=false\n").c_str());
                 result.add_result(log.is_valid(), "live meta: log create");
                 if (!log.is_valid()) {
                     return;
@@ -1626,6 +1668,7 @@ namespace bq {
                 test_site_init_race(result);
                 test_inline_support(result, log);
                 test_inline_wrap(result);
+                test_clock_off_logging_thread(result);
                 test_generated_category(result);
                 test_level_bitmaps(result);
                 test_site_level_word(result);

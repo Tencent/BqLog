@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md)
 
+## [未发布]
+- **延迟**：硬件计数器时钟不再在日志线程上读系统时钟。它的锚点（计数器值、墙上时钟、每毫秒 tick 数）作为一个快照发布，由发现租约过期的线程重新取——通常是日志的消费线程，它在每个租约的中点刷新一次。1 线程/4 线程日志延迟测试实测：p99 从 31 ns 降到 25 ns，p99.5 从 42 ns 降到 29 ns，p99.9 从 75 ns 降到 45 ns，与 quill 14.1（26 / 30 / 41 ns）持平或更好；中位数不变。
+- **问题修复**：进程启动的头约 20 ms 内，每一次日志调用都会读系统时钟。计数器频率需要 20 ms 的窗口才能测出，在此之前取锚点失败会把时钟的游标清零，于是之后每次调用都重试并掉到慢路径：单线程跑 33 ms 实测发生 123,206 次重取锚点、37,300 次掉慢路径。现在取锚点失败会按 tick 退避、时间戳先用系统时钟顶上，这两个数字降到 197 和 0。
+- **行为变更**：读不到系统时钟时，记录使用上一个锚点的时间戳，而不是每次调用都回退；因此墙上时钟的校正会在一个租约（1 秒，`BQ_FAST_CLOCK_RESYNC_INTERVAL_MS`）内被跟上，而不是在下一次调用时。
+- **`bq_common`**：新增 `fast_clock_keep_fresh()` 供组件为其他线程维持锚点，`fast_clock_get_stats()` 报告取锚点的次数，`fast_clock_expire_anchor()` 让租约立即过期。
+
 ## [v2.8.4] - 2026-11-27
 - **Godot 4 支持（GDExtension）**：正式提供 Godot 4.2+ 的 `addons/bqlog` 原生插件，覆盖 Windows（`x86_64`、`arm64`）、macOS（`universal`）、Linux（`x86_64`、`arm64`）、Android（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）、HarmonyOS / OpenHarmony（`arm64-v8a`、`armeabi-v7a`、`x86_64`）与 iOS（动态 `.xcframework`）。
   - 面向 GDScript 的低开销/零 GC 热路径：原生变参绑定（无临时 `Array`）、O(1) 级别/Category 位图剪枝、字符串槽按需构造以及直接写入 Ring Buffer 的 UTF-32→UTF-16 编码；

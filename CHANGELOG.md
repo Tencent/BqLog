@@ -2,6 +2,12 @@
 
 [简体中文](CHANGELOG_CHS.md)
 
+## [Unreleased]
+- **Latency**: the hardware counter clock no longer reads the system clock on a logging thread. Its anchor (counter value, wall clock and tick rate) is published as one snapshot, re-taken by whichever thread finds the lease expired — normally the log worker, which refreshes it at the half way point of each lease. Measured on the 1-thread/4-thread logging latency benchmark, p99 drops from 31 to 25 ns, p99.5 from 42 to 29 ns and p99.9 from 75 to 45 ns, which is at or below quill 14.1 (26 / 30 / 41 ns); the median is unchanged.
+- **Bug fix**: the first ~20 ms of a process read the system clock on every log call. The counter frequency is measured over a 20 ms window, and until it is known a failed re-anchor reset the clock's cursors, so every following call retried and fell back to the slow path: 123,206 re-anchors and 37,300 slow-path entries in the first 33 ms of a single-threaded run. A failed re-anchor now backs off in counter ticks and stamps records from the system clock, which brings that to 197 and 0.
+- **Behavior change**: when the system clock cannot be read, a record is stamped from the last anchor instead of falling back on every call; a wall clock correction is therefore followed within one lease (one second, `BQ_FAST_CLOCK_RESYNC_INTERVAL_MS`) rather than on the next call.
+- **`bq_common`**: `fast_clock_keep_fresh()` lets a component keep the clock anchored for other threads, `fast_clock_get_stats()` reports how often the anchor was taken, and `fast_clock_expire_anchor()` expires the lease.
+
 ## [v2.8.4] - 2026-11-27
 - **Godot 4 support (GDExtension)**: official `addons/bqlog` plugin for Godot 4.2+ covering Windows (`x86_64`, `arm64`), macOS (`universal`), Linux (`x86_64`, `arm64`), Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), HarmonyOS / OpenHarmony (`arm64-v8a`, `armeabi-v7a`, `x86_64`), and iOS (dynamic `.xcframework`).
   - Zero-GC GDScript logging path via native vararg bindings, O(1) level/category fast filtering, lazy string slot construction, and direct UTF-32-to-UTF-16 ring buffer encoding;

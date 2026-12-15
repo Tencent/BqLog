@@ -250,6 +250,8 @@ Behavior when buffer is full:
 
 The longest the consumer thread sleeps when it has nothing to do, in milliseconds. It is woken early when a buffer runs low on space. Default `66`.
 
+The worker also re-anchors the hardware counter clock while it runs, which is what keeps `bq::platform::high_performance_epoch_ms()` and the fast mode timestamps from reading the system clock on the logging threads. With `independent` mode each log has its own worker; a process with no worker at all still gets correct timestamps, it just reads the system clock once per second on whichever thread logs.
+
 > ⚠️ **In `async` mode (the default) this is a global setting.** Every `async` log object shares one public worker thread, and this setting changes that thread, so it **affects every other `async` log object in the process as well**:
 > - once one `async` log sets it, the consumer of every `async` log runs at that interval;
 > - when several `async` logs set different values, the log **created last** wins;
