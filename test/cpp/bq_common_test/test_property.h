@@ -100,6 +100,32 @@ namespace bq {
                 pv = property_value::create_from_string("multi=a\\\n  b\\\n  c\nz=end");
                 add_test_result((string)pv["multi"] == "abc" && (string)pv["z"] == "end");
 
+                // copy-constructing onto dirty storage must placement-new the payload, and self-assignment must preserve it
+                {
+                    alignas(bq::property_value) unsigned char dirty_storage[sizeof(bq::property_value)];
+                    auto test_dirty_copy = [&](const bq::property_value& src) -> bq::property_value {
+                        memset(dirty_storage, 0xAB, sizeof(dirty_storage));
+                        bq::property_value* placed = new (dirty_storage, bq::enum_new_dummy::dummy) bq::property_value(src);
+                        bq::property_value out(*placed);
+                        placed->~property_value();
+                        return out;
+                    };
+
+                    bq::property_value src_str;
+                    src_str = "dirty_storage_property_string";
+                    auto copied_str = test_dirty_copy(src_str);
+                    add_test_result(copied_str.is_string() && (string)copied_str == "dirty_storage_property_string");
+
+                    bq::property_value& self_ref = copied_str;
+                    copied_str = self_ref;
+                    add_test_result(copied_str.is_string() && (string)copied_str == "dirty_storage_property_string");
+
+                    bq::property_value src_obj;
+                    src_obj["k"] = "v";
+                    auto copied_obj = test_dirty_copy(src_obj);
+                    add_test_result(copied_obj.is_object() && (string)copied_obj["k"] == "v");
+                }
+
                 return result;
             }
         };
