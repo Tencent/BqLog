@@ -27,6 +27,8 @@
 namespace bq {
     // The first word is epoch milliseconds in both heads; its high bit marks fast records.
     static constexpr uint64_t log_head_fast_flag = UINT64_C(1) << 63;
+    // In a fast record the next bit says the rest is a hardware counter (fast_clock), converted by the consumer.
+    static constexpr uint64_t log_head_counter_flag = UINT64_C(1) << 62;
 
     BQ_MODULE_EXPORT_BEGIN
     struct log_head_base_def {
@@ -43,6 +45,23 @@ namespace bq {
         static bq_forceinline uint64_t set_fast(uint64_t epoch)
         {
             return epoch | log_head_fast_flag;
+        }
+
+        // only meaningful for a fast record
+        static bq_forceinline bool is_counter(uint64_t value)
+        {
+            return (value & log_head_counter_flag) != 0;
+        }
+
+        static bq_forceinline uint64_t get_counter(uint64_t value)
+        {
+            return value & ~(log_head_fast_flag | log_head_counter_flag);
+        }
+
+        // counter must be below log_head_counter_flag
+        static bq_forceinline uint64_t set_fast_counter(uint64_t counter)
+        {
+            return counter | log_head_fast_flag | log_head_counter_flag;
         }
     };
     class log;

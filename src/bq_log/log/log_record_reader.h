@@ -19,7 +19,6 @@ namespace bq {
 
     public:
         static bool is_fast_record(const uint8_t* data, uint32_t size);
-        static uint64_t get_timestamp(const uint8_t* data, uint32_t size);
         static bool read(log_buffer& buffer, const uint8_t* data, uint32_t size,
             bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>>& converted_data, log_entry_handle& output);
         static bool make_recovery_error(log_buffer& buffer, const uint8_t* data, uint32_t size,

@@ -312,6 +312,8 @@ def case_crash_recovery(exe, out, records):
     try:
         # A dies after 500 committed records (normal+fast pairs)
         run_die_worker(exe, cwd, 0, "crash_recovery_log", 500, captures, children)
+        # a gap, so a record stamped at replay time instead of with A's time stands out
+        time.sleep(1.5)
         # C: same name, same cwd, claims the freed instance 0
         c = spawn(exe, cwd, ["2", "crash_recovery_log", str(records), "--report"], captures, "worker_2")
         children.append(c)
@@ -356,6 +358,17 @@ def case_crash_recovery(exe, out, records):
         extra = sorted(s for (k, s) in seen if k == kind and not (0 <= s < 500))
         if extra:
             fail(f"worker A wrote beyond committed_seq: {kind} seq={extra[:8]}")
+    # A fast record stores the hardware counter; the replay converts it with the anchor A's own run saved,
+    # so every record of A carries a time from A's lifetime, before C wrote anything.
+    stamped = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})\S*.*?\b(warmup|normal|fast) worker=(\d+) seq=")
+    a_times = [t for t, k, w in stamped.findall(combined) if w == "0"]
+    a_start = min((t for t, k, w in stamped.findall(a_texts) if w == "0" and k == "warmup"), default=None)
+    died_at = (cwd / "committed_0.json").stat().st_mtime + 0.5
+    died = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(died_at)) + ".%03d" % int((died_at % 1) * 1000)
+    if not a_times or not a_start:
+        fail("no timestamped records of A")
+    if min(a_times) < a_start or max(a_times) > died:
+        fail(f"A's records are stamped outside A's lifetime: {min(a_times)}..{max(a_times)}, A started {a_start}, died before {died}")
 
 
 def case_two_instances(exe, out, records):

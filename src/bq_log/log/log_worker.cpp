@@ -12,6 +12,7 @@
 #include "bq_log/bq_log.h"
 #include "bq_log/global//log_vars.h"
 #include "bq_log/log/log_manager.h"
+#include "bq_log/types/meta/meta_registry.h"
 #if BQ_HAS_CRASH_HANDLER
 #include <signal.h>
 #endif
@@ -89,8 +90,11 @@ namespace bq {
         manager_ = &log_manager::instance();
         while (true) {
             // The logging threads read this clock, so keeping its anchor fresh here is what keeps the
-            // system clock off them.
-            bq::platform::fast_clock_keep_fresh();
+            // system clock off them. Recovery converts a fast record's counter with the anchor saved here.
+            bq::platform::fast_clock_anchor anchor;
+            if (bq::platform::fast_clock_keep_fresh() && bq::platform::fast_clock_get_anchor(anchor)) {
+                meta_registry::instance().save_clock_anchor(anchor);
+            }
             // force flush process
             if (wait_flag_.load(platform::memory_order::acquire)) {
                 // make sure force flush is fully processed.

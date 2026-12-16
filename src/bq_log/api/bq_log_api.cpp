@@ -502,14 +502,17 @@ namespace bq {
             }
         }
 
+        // Version 4 headers differ only in writing epoch milliseconds, which the consumer still reads.
+        static constexpr uint32_t oldest_fast_log_layout_version = 4;
+
         BQ_API bool __api_fast_log_get_layout(bq::_api_fast_log_layout* out_layout, uint32_t layout_version)
         {
-            if (!out_layout || layout_version != BQ_FAST_LOG_LAYOUT_VERSION) {
+            if (!out_layout || layout_version < oldest_fast_log_layout_version || layout_version > BQ_FAST_LOG_LAYOUT_VERSION) {
                 return false;
             }
             memset(out_layout, 0, sizeof(*out_layout));
             out_layout->struct_size = static_cast<uint32_t>(sizeof(*out_layout));
-            out_layout->layout_version = BQ_FAST_LOG_LAYOUT_VERSION;
+            out_layout->layout_version = layout_version;
             bq::siso_ring_buffer::fill_fast_log_layout(*out_layout);
             return true;
         }

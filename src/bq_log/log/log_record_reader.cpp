@@ -23,13 +23,6 @@ namespace bq {
             && log_head_base_def::is_fast(*reinterpret_cast<const uint64_t*>(data));
     }
 
-    uint64_t log_record_reader::get_timestamp(const uint8_t* data, uint32_t size)
-    {
-        return size >= sizeof(uint64_t)
-            ? log_head_base_def::get_epoch(*reinterpret_cast<const uint64_t*>(data))
-            : 0;
-    }
-
     bool log_record_reader::read(log_buffer& buffer, const uint8_t* data, uint32_t size,
         bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>>& converted_data,
         log_entry_handle& output)
@@ -77,7 +70,7 @@ namespace bq {
         converted_data.fill_uninitialized(sizeof(_log_entry_head_def));
         uint8_t* const target = &converted_data[0];
         auto& standard = *reinterpret_cast<_log_entry_head_def*>(target);
-        standard.timestamp_epoch = log_head_base_def::get_epoch(head.timestamp_epoch);
+        standard.timestamp_epoch = buffer.get_fast_record_epoch_ms(head.timestamp_epoch);
         standard.ext_info_offset = 0;
         standard.category_idx = format->category_idx;
         standard.log_thread_id = thread->thread_id_;
@@ -120,7 +113,7 @@ namespace bq {
         uint8_t* target = &converted_data[0];
         memset(target, 0, total_size);
         auto& head = *reinterpret_cast<_log_entry_head_def*>(target);
-        head.timestamp_epoch = get_timestamp(data, size);
+        head.timestamp_epoch = size >= sizeof(uint64_t) ? buffer.get_fast_record_epoch_ms(*reinterpret_cast<const uint64_t*>(data)) : 0;
         head.ext_info_offset = ext_offset;
         head.log_format_str_type = static_cast<uint8_t>(log_arg_type_enum::string_utf8_type);
         head.level = static_cast<uint8_t>(log_level::warning);

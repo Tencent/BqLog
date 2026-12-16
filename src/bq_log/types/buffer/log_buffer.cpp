@@ -150,6 +150,15 @@ namespace bq {
 
     void log_buffer::log_tls_info::bind_fast_state(_api_fast_log_thread_state* state)
     {
+        // The inline path stores the raw counter: a thread is bound once the clock is anchored and the anchor saved
+        // for recovery. Until then (x86 measures the counter frequency for 20 ms) it keeps taking the slow path.
+        if (fast_state_ != state) {
+            bq::platform::fast_clock_anchor anchor;
+            if (!bq::platform::fast_clock_get_anchor(anchor)) {
+                return;
+            }
+            meta_registry::instance().save_clock_anchor(anchor);
+        }
         fast_state_ = state;
         fast_state_buffer_id_ = cur_log_buffer_id_;
         publish_fast_state(cur_buffer_info_ ? cur_buffer_info_->cur_block_ : nullptr);
@@ -358,6 +367,22 @@ namespace bq {
     const fast_format_meta* log_buffer::resolve_fast_log_meta(uint16_t version, uint64_t old_addr)
     {
         return meta_registry::instance().resolve_recovered(version, old_addr);
+    }
+
+    uint64_t log_buffer::convert_fast_record_counter(uint64_t counter)
+    {
+        uint64_t epoch_ms = 0;
+        if (is_current_reading_recovered()) {
+            // the counter of another run, maybe of another boot: only that run's saved anchor converts it
+            bq::platform::fast_clock_anchor anchor;
+            if (meta_registry::instance().resolve_recovered_clock_anchor(get_current_reading_version(), anchor)) {
+                epoch_ms = bq::platform::fast_clock_anchor_epoch_ms(anchor, counter);
+            }
+        } else {
+            bq::platform::fast_clock_counter_to_epoch_ms(rt_cache_.fast_record_clock_, counter, epoch_ms);
+        }
+        // the inline path is bound only once the clock is anchored, so 0 means a damaged or unsaved anchor
+        return epoch_ms ? epoch_ms : bq::platform::high_performance_epoch_ms();
     }
 
 #if defined(BQ_UNIT_TEST)

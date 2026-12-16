@@ -207,6 +207,9 @@ namespace bq {
         head.run_version = meta_records_run_version_;
         head.segment_index = meta_records_next_segment_index_;
         head.run_serial = inst->run_serial();
+        if (head.segment_index == 0) {
+            write_clock_anchor(head, clock_anchor_);
+        }
         meta_records_segments_.push_back(bq::move(segment));
         ++meta_records_next_segment_index_;
         return true;
@@ -356,8 +359,8 @@ namespace bq {
     meta_registry::recovered_version* meta_registry::load_version_locked(uint16_t version)
     {
         for (auto& rv : recovered_) {
-            if (rv->version == version) {
-                return rv->loaded ? rv.operator->() : nullptr;
+            if (rv->version_ == version) {
+                return rv->loaded_ ? rv.operator->() : nullptr;
             }
         }
         // normal_buffer opens its mmap file exclusively: release this run's own meta records
@@ -368,8 +371,9 @@ namespace bq {
             meta_records_run_version_ = 0;
         }
         auto item = bq::make_unique<recovered_version>();
-        item->version = version;
-        item->loaded = false;
+        item->version_ = version;
+        item->loaded_ = false;
+        item->clock_anchor_ = {};
         auto* inst = instance_storage::get();
         const bq::string meta_dir = inst ? inst->meta_dir() : bq::string();
         // A version is usable when segment 0 is absent (an empty version) or parsed cleanly. A
@@ -411,8 +415,11 @@ namespace bq {
                     stop = true;
                     break;
                 }
-                item->segments.push_back(bq::move(segment));
-                const auto& loaded_seg = *item->segments[item->segments.size() - 1];
+                if (n == 0) {
+                    item->clock_anchor_ = read_clock_anchor(head);
+                }
+                item->segments_.push_back(bq::move(segment));
+                const auto& loaded_seg = *item->segments_[item->segments_.size() - 1];
                 const auto* cursor = static_cast<const uint8_t*>(loaded_seg.data()) + meta_record_head_size;
                 const auto* end = cursor + head.committed_size;
                 while (cursor + meta_record_entry_head_size <= end) {
@@ -424,7 +431,7 @@ namespace bq {
                     }
                     const auto* meta = reinterpret_cast<const fast_format_meta*>(cursor + meta_record_entry_head_size);
                     if (verify_entry(&meta->head, entry_head.entry_size - meta_record_entry_head_size)) {
-                        item->map[entry_head.arena_addr] = meta;
+                        item->map_[entry_head.arena_addr] = meta;
                     }
                     // an entry failing verify_entry (e.g. a corrupted meta byte) is
                     // skipped: its records take the recovery error path, the rest of
@@ -440,8 +447,8 @@ namespace bq {
                 }
             }
         }
-        item->loaded = !failed_at_segment_0;
-        const bool usable = item->loaded;
+        item->loaded_ = !failed_at_segment_0;
+        const bool usable = item->loaded_;
         recovered_.push_back(bq::move(item));
         return usable ? recovered_[recovered_.size() - 1].operator->() : nullptr;
     }
@@ -453,8 +460,56 @@ namespace bq {
         if (!rv) {
             return nullptr;
         }
-        auto hit = rv->map.find(arena_addr);
-        return hit != rv->map.end() ? hit->value() : nullptr;
+        auto hit = rv->map_.find(arena_addr);
+        return hit != rv->map_.end() ? hit->value() : nullptr;
+    }
+
+    uint64_t meta_registry::clock_anchor_hash(const meta_record_head& head)
+    {
+        return bq::util::get_hash_64(reinterpret_cast<const uint8_t*>(&head) + offsetof(meta_record_head, clock_counter), 3 * sizeof(uint64_t));
+    }
+
+    void meta_registry::write_clock_anchor(meta_record_head& head, const bq::platform::fast_clock_anchor& anchor)
+    {
+        head.clock_counter = anchor.counter_;
+        head.clock_epoch_ns = anchor.epoch_ns_;
+        head.clock_frequency = anchor.frequency_;
+        head.clock_checksum = clock_anchor_hash(head);
+    }
+
+    bq::platform::fast_clock_anchor meta_registry::read_clock_anchor(const meta_record_head& head)
+    {
+        bq::platform::fast_clock_anchor anchor = {};
+        // a crash in the middle of an update leaves a checksum that does not match
+        if (head.clock_frequency != 0 && clock_anchor_hash(head) == head.clock_checksum) {
+            anchor.counter_ = head.clock_counter;
+            anchor.epoch_ns_ = head.clock_epoch_ns;
+            anchor.frequency_ = head.clock_frequency;
+        }
+        return anchor;
+    }
+
+    void meta_registry::save_clock_anchor(const bq::platform::fast_clock_anchor& anchor)
+    {
+        bq::platform::scoped_spin_lock guard(lock_);
+        if (memcmp(&anchor, &clock_anchor_, sizeof(anchor)) == 0) {
+            return;
+        }
+        clock_anchor_ = anchor;
+        if (meta_records_enabled_ && !meta_records_segments_.is_empty()) {
+            write_clock_anchor(*reinterpret_cast<meta_record_head*>(meta_records_segments_[0]->data()), clock_anchor_);
+        }
+    }
+
+    bool meta_registry::resolve_recovered_clock_anchor(uint16_t version, bq::platform::fast_clock_anchor& out_anchor)
+    {
+        bq::platform::scoped_spin_lock guard(lock_);
+        const auto* rv = load_version_locked(version);
+        if (!rv || rv->clock_anchor_.frequency_ == 0) {
+            return false;
+        }
+        out_anchor = rv->clock_anchor_;
+        return true;
     }
 
 #if defined(BQ_UNIT_TEST)

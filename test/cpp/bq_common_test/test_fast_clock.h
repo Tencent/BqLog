@@ -49,7 +49,7 @@ namespace bq {
             static void force_resync(bq::platform::fast_clock_thread_cache& cache)
             {
                 cache.next_ms_counter_ = 0;
-                cache.lease_end_counter_ = 0;
+                cache.anchor_.lease_end_counter_ = 0;
                 bq::platform::fast_clock_expire_anchor();
             }
 
@@ -468,6 +468,48 @@ namespace bq {
                 result.add_result(max_error_ms <= 20, "error with a renewer %" PRIu64 " ms", max_error_ms);
             }
 
+            // A counter read now and converted later, by the current anchor or by a stored one, lands on the
+            // millisecond it was read in.
+            static void test_counter_conversion(test_result& result)
+            {
+                // a stored anchor at 2001-09-09 00:00:00.0005 (UTC), counter 100000, 10 MHz: whole ticks give exact results
+                bq::platform::fast_clock_anchor stored;
+                stored.counter_ = 100000;
+                stored.epoch_ns_ = UINT64_C(1000000000000000000) + 500000;
+                stored.frequency_ = 10000000;
+                const uint64_t base_ms = UINT64_C(1000000000000);
+                result.add_result(bq::platform::fast_clock_anchor_epoch_ms(stored, 100000) == base_ms, "stored anchor: its own counter");
+                result.add_result(bq::platform::fast_clock_anchor_epoch_ms(stored, 100000 + 6000) == base_ms + 1, "stored anchor: into the next millisecond");
+                result.add_result(bq::platform::fast_clock_anchor_epoch_ms(stored, 100000 + 10000000) == base_ms + 1000, "stored anchor: one second later");
+                result.add_result(bq::platform::fast_clock_anchor_epoch_ms(stored, 100000 - 1000) == base_ms, "stored anchor: a tenth of a millisecond before it");
+                result.add_result(bq::platform::fast_clock_anchor_epoch_ms(stored, 100000 - 60000) == base_ms - 6, "stored anchor: six milliseconds before it");
+                bq::platform::fast_clock_anchor invalid = stored;
+                invalid.frequency_ = 0;
+                result.add_result(bq::platform::fast_clock_anchor_epoch_ms(invalid, 100000) == 0, "stored anchor: no frequency, no conversion");
+
+                bq::platform::fast_clock_thread_cache cache = {};
+                offset_sync sync;
+                uint64_t counter = 0;
+                if (!warm_up(cache, sync) || !bq::platform::fast_clock_read_counter(counter)) {
+                    result.add_result(true, "fast clock not available on this machine, counter conversion test skipped");
+                    return;
+                }
+                const uint64_t read_ms = precise_epoch_ms();
+                bq::platform::fast_clock_anchor current;
+                result.add_result(bq::platform::fast_clock_get_anchor(current) && current.frequency_ >= 1000000, "the current anchor is exported");
+                result.add_result(abs_diff(bq::platform::fast_clock_anchor_epoch_ms(current, counter), read_ms) <= 2, "a counter converts by the exported anchor");
+                bq::platform::thread::sleep(20);
+                uint64_t later = 0;
+                bq::platform::fast_clock_read_counter(later);
+                bq::platform::fast_clock_thread_cache converter = {};
+                uint64_t later_ms = 0;
+                uint64_t earlier_ms = 0;
+                const bool later_ok = bq::platform::fast_clock_counter_to_epoch_ms(converter, later, later_ms);
+                result.add_result(later_ok && abs_diff(later_ms, precise_epoch_ms()) <= 2, "a counter converts to its millisecond on another cache");
+                // older than the cached millisecond: the cached one, as a monotonic consumer would print
+                result.add_result(bq::platform::fast_clock_counter_to_epoch_ms(converter, counter, earlier_ms) && earlier_ms == later_ms, "an older counter does not move the cache back");
+            }
+
             // A reader compares its reading against the wall clock, so a step of the platform's clock inside
             // the measurement reads exactly like drift: an anchor follows the new wall clock only at its next
             // lease. test_accuracy voids such a round; here the unit is the whole measurement, so it is
@@ -522,6 +564,7 @@ namespace bq {
                 test_lease_renewal(result);
                 test_lease_reader_only(result);
                 test_lease_with_worker(result);
+                test_counter_conversion(result);
                 test_threads(result);
                 return result;
             }

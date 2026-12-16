@@ -159,11 +159,10 @@ namespace bq {
                 result.add_result(data.find("cat none") == bq::string::npos, "fast category: default category is filtered by the mask");
             }
 
-            // The inline path looks at a reallocation request once per millisecond; this moves the calling
-            // thread's clock to the next one, so the following write sees it.
-            static void step_inline_clock()
+            // The inline path looks at a reallocation request every check_interval_ticks; this makes the next write look.
+            static void check_reallocation_now()
             {
-                bq::fast_inline::get_thread_slot().clock_cache.next_ms_counter_ = 0;
+                bq::fast_inline::get_thread_slot().check_counter_ = 0;
             }
 
             // A cached read cursor a whole lap old says the ring is full; the inline path must reload it and
@@ -182,7 +181,7 @@ namespace bq {
                 for (int32_t i = 0; i < 4; ++i) {
                     bq::fast_log_call(site, log, bq::log_level::info, "stale cursor warm");
                 }
-                const auto& state = bq::fast_inline::get_thread_slot().state;
+                const auto& state = bq::fast_inline::get_thread_slot().state_;
                 if (~state.buffer_key != site.buffer_id || state.siso_head == nullptr) {
                     result.add_result(true, "inline path not bound on this platform, stale cursor test skipped");
                     return;
@@ -205,8 +204,125 @@ namespace bq {
                 result.add_result(lines == 5, "every record arrives (%" PRIu64 " of 5)", static_cast<uint64_t>(lines));
             }
 
-            // With a log worker alive, the worker keeps the clock's anchor fresh, so a logging thread never
-            // re-takes it: no system clock read on the logging path, in fast mode or in normal mode.
+            // The inline path stores the raw counter and the consumer converts it. Headers up to 2.8.4 (layout 4) and the
+            // slow path store epoch milliseconds; the core reads both, record by record, even within one ring.
+            static void test_counter_records(test_result& result)
+            {
+                bq::_api_fast_log_layout layout4 = {};
+                bq::_api_fast_log_layout layout5 = {};
+                const bool has4 = bq::api::__api_fast_log_get_layout(&layout4, 4);
+                const bool has5 = bq::api::__api_fast_log_get_layout(&layout5, BQ_FAST_LOG_LAYOUT_VERSION);
+                result.add_result(has4 && layout4.layout_version == 4, "counter records: a 2.8.4 header gets the layout it asks for");
+                result.add_result(has5 && layout5.layout_version == BQ_FAST_LOG_LAYOUT_VERSION, "counter records: the current header gets its layout");
+                layout4.layout_version = layout5.layout_version;
+                result.add_result(memcmp(&layout4, &layout5, sizeof(layout4)) == 0, "counter records: layouts 4 and 5 differ only in their version");
+                result.add_result(!bq::api::__api_fast_log_get_layout(&layout4, 3), "counter records: a header older than layout 4 is refused");
+                layout4.layout_version = 4;
+                result.add_result(!bq::fast_inline::is_expected_layout(layout4), "counter records: the current header writes inline only to a core that answers layout 5");
+
+                bq::platform::fast_clock_anchor anchor;
+                uint64_t probe = 0;
+                if (!bq::platform::fast_clock_read_counter(probe) || !bq::platform::fast_clock_get_anchor(anchor)) {
+                    result.add_result(true, "no anchored hardware counter here, counter record test skipped");
+                    return;
+                }
+                // one ring holding epoch records (old headers, the slow path) and counter records (the inline path)
+                bq::log_buffer_config config;
+                config.log_name = "fast_mode_counter_records";
+                config.log_categories_name = { "" };
+                config.need_recovery = false;
+                config.policy = bq::log_memory_policy::auto_expand_when_full;
+                bq::log_buffer buffer(config);
+                const uint8_t arg_type = static_cast<uint8_t>(bq::log_arg_type_enum::int32_type);
+                const bq::fast_format_meta* format = buffer.register_fast_log_format("time {}", 7,
+                    static_cast<uint8_t>(bq::log_level::info), 0, static_cast<uint8_t>(bq::log_arg_type_enum::string_utf8_type), &arg_type, 1);
+                const uint64_t before_ms = bq::platform::high_performance_epoch_ms();
+                for (int32_t i = 0; i < 6; ++i) {
+                    auto handle = buffer.test_alloc_fast_record(format, sizeof(int32_t));
+                    if (handle.result != bq::enum_buffer_result_code::success) {
+                        continue;
+                    }
+                    if (i % 2 == 1) {
+                        uint64_t counter = 0;
+                        bq::platform::fast_clock_read_counter(counter);
+                        reinterpret_cast<bq::log_head_fast_def*>(handle.data_addr)->timestamp_epoch = bq::log_head_base_def::set_fast_counter(counter);
+                    }
+                    memcpy(handle.data_addr + sizeof(bq::log_head_fast_def), &i, sizeof(i));
+                    buffer.commit_write_chunk(handle);
+                }
+                const uint64_t after_ms = bq::platform::high_performance_epoch_ms();
+                bq::platform::fast_clock_thread_cache clock = {};
+                bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>> converted;
+                int32_t read = 0;
+                int32_t counters = 0;
+                int32_t in_time = 0;
+                for (int32_t attempt = 0; attempt < 64 && read < 6; ++attempt) {
+                    auto chunk = buffer.read_chunk();
+                    bq::scoped_log_buffer_handle<bq::log_buffer> guard(buffer, chunk);
+                    if (chunk.result != bq::enum_buffer_result_code::success) {
+                        continue;
+                    }
+                    ++read;
+                    uint64_t word = 0;
+                    memcpy(&word, chunk.data_addr, sizeof(word));
+                    counters += bq::log_head_base_def::is_counter(word) ? 1 : 0;
+                    bq::log_entry_handle entry(chunk.data_addr, chunk.data_size);
+                    if (bq::log_record_reader::read(buffer, chunk.data_addr, chunk.data_size, converted, entry)) {
+                        const uint64_t ms = entry.get_log_head().timestamp_epoch;
+                        in_time += (ms + 2 >= before_ms && ms <= after_ms + 2) ? 1 : 0;
+                    }
+                }
+                result.add_result(read == 6 && counters == 3, "counter records: epoch and counter records share one ring (%" PRId32 " read, %" PRId32 " counters)", read, counters);
+                result.add_result(in_time == 6, "counter records: every record converts to the millisecond it was written (%" PRId32 " of 6)", in_time);
+
+                // the inline path itself: the record carries the counter read during the call
+                char name[96];
+                snprintf(name, sizeof(name), "fast_mode_counter_%" PRIu64, bq::platform::high_performance_epoch_ms());
+                const bq::string file_name = bq::string("fast_mode_output/") + name;
+                bq::log log = bq::log::create_log(name, (bq::string("log.high_perform_mode_freq_threshold_per_second=1\n") + "appenders_config.test.type=text_file\n" + "appenders_config.test.levels=[all]\n" + "appenders_config.test.file_name=" + file_name + "\n" + "appenders_config.test.base_dir_type=0\n" + "appenders_config.test.enable_rolling_log_file=false\n").c_str());
+                result.add_result(log.is_valid(), "counter records: log create");
+                if (!log.is_valid()) {
+                    return;
+                }
+                alignas(8) static bq::_api_fast_log_site_handle site = BQ_FAST_LOG_SITE_INITIALIZER;
+                for (int32_t i = 0; i < 4; ++i) {
+                    bq::fast_log_call(site, log, bq::log_level::info, "counter inline");
+                }
+                const auto& state = bq::fast_inline::get_thread_slot().state_;
+                if (~state.buffer_key != site.buffer_id || state.siso_head == nullptr) {
+                    result.add_result(true, "inline path not bound on this platform, inline counter test skipped");
+                    return;
+                }
+                typedef bq::fast_inline::expected_layout l;
+                const uint32_t index = bq::fast_inline::cursor_at(state.siso_head, l::head_wt_writing_cursor_cache).load_relaxed() & (state.unit_count - 1);
+                // no arguments: the chunk head and the 16 byte record head take 3 blocks
+                const uint8_t* record = state.unit_count - index < 3 ? state.siso_units : state.siso_units + (static_cast<size_t>(index) << l::block_size_log2) + l::chunk_data_offset;
+                uint64_t counter_before = 0;
+                uint64_t counter_after = 0;
+                bq::platform::fast_clock_read_counter(counter_before);
+                const bool written = bq::fast_log_inline(site, bq::log_level::info, 0, [](uint8_t*) {});
+                bq::platform::fast_clock_read_counter(counter_after);
+                uint64_t word = 0;
+                memcpy(&word, record, sizeof(word));
+                const uint64_t counter = bq::log_head_base_def::get_counter(word);
+                result.add_result(written && bq::log_head_base_def::is_fast(word) && bq::log_head_base_def::is_counter(word)
+                        && counter >= counter_before && counter <= counter_after,
+                    "counter records: the inline path stores the counter of the call");
+                uint64_t ms = 0;
+                const uint64_t now_ms = bq::platform::high_performance_epoch_ms();
+                result.add_result(bq::platform::fast_clock_counter_to_epoch_ms(clock, counter, ms) && ms + 2 >= now_ms && ms <= now_ms + 2,
+                    "counter records: the stored counter converts to the call's millisecond");
+                log.force_flush();
+                const bq::string data = bq::file_manager::read_all_text(TO_ABSOLUTE_PATH(file_name + "_1.log", 0));
+                size_t lines = 0;
+                for (size_t pos = data.find("counter inline"); pos != bq::string::npos; pos = data.find("counter inline", pos + 1)) {
+                    ++lines;
+                }
+                result.add_result(lines == 5, "counter records: every record arrives (%" PRIu64 " of 5)", static_cast<uint64_t>(lines));
+            }
+
+            // With a log worker alive, the worker keeps the clock's anchor fresh, so a normal mode logging thread
+            // never re-takes it; the inline fast path reads only the counter. No system clock read on either.
             static void test_clock_off_logging_thread(test_result& result)
             {
                 char name[96];
@@ -219,7 +335,6 @@ namespace bq {
                 }
                 bq::platform::fast_clock_stats before = {};
                 bq::platform::fast_clock_get_stats(before);
-                uint32_t fast_renewals = 0;
                 uint32_t normal_renewals = 0;
                 uint64_t records = 0;
                 std::thread writer([&]() {
@@ -229,7 +344,6 @@ namespace bq {
                         log.info("clock warm normal {}", i);
                     }
                     bq::platform::thread::sleep(100);
-                    const uint32_t fast_from = bq::fast_inline::get_thread_slot().clock_cache.renewals_;
                     const uint32_t normal_from = bq::platform::epoch_ms_cache_.renewals_;
                     const uint64_t end_ms = bq::platform::system_epoch_ms() + (BQ_FAST_CLOCK_RESYNC_INTERVAL_MS * 5) / 2;
                     while (bq::platform::system_epoch_ms() < end_ms) {
@@ -240,15 +354,13 @@ namespace bq {
                         }
                         bq::platform::thread::sleep(1);
                     }
-                    fast_renewals = bq::fast_inline::get_thread_slot().clock_cache.renewals_ - fast_from;
                     normal_renewals = bq::platform::epoch_ms_cache_.renewals_ - normal_from;
                 });
                 writer.join();
                 log.force_flush();
                 bq::platform::fast_clock_stats after = {};
                 bq::platform::fast_clock_get_stats(after);
-                result.add_result(fast_renewals == 0, "fast mode logging thread never takes the anchor (%" PRIu32 " renewals, %" PRIu64 " records)", fast_renewals, records);
-                result.add_result(normal_renewals == 0, "normal mode logging thread never takes the anchor (%" PRIu32 " renewals)", normal_renewals);
+                result.add_result(normal_renewals == 0, "normal mode logging thread never takes the anchor (%" PRIu32 " renewals, %" PRIu64 " records)", normal_renewals, records);
                 result.add_result(after.renewals_ > before.renewals_, "the worker took it instead (%" PRIu64 " anchors)", after.renewals_ - before.renewals_);
                 result.add_result(after.unavailable_reads_ == before.unavailable_reads_, "no read fell back to the system clock (%" PRIu64 ")", after.unavailable_reads_ - before.unavailable_reads_);
             }
@@ -465,6 +577,41 @@ namespace bq {
                     static_cast<uint32_t>(registry.test_entry_count())));
             }
 
+            // An anchor in 2001 at counter 1e6, ticking at 10 MHz: no counter of this boot maps to that time.
+            static bq::platform::fast_clock_anchor recovery_anchor()
+            {
+                bq::platform::fast_clock_anchor anchor;
+                anchor.counter_ = 1000000;
+                anchor.epoch_ns_ = UINT64_C(1000000000000000000);
+                anchor.frequency_ = 10000000;
+                return anchor;
+            }
+
+            // 5.0005 s after the anchor: away from a millisecond boundary, where the rounding of the rate could tip it
+            static uint64_t recovery_counter()
+            {
+                return recovery_anchor().counter_ + 5 * recovery_anchor().frequency_ + 5000;
+            }
+
+            static uint64_t recovery_counter_epoch_ms()
+            {
+                return recovery_anchor().epoch_ns_ / 1000000 + 5000;
+            }
+
+            // Writes the anchor fields of a meta record file's head (offsetof(meta_record_head, clock_counter) is 32).
+            static bool write_meta_clock_anchor(const bq::string& path, const bq::platform::fast_clock_anchor& anchor)
+            {
+                uint64_t fields[4] = { anchor.counter_, anchor.epoch_ns_, anchor.frequency_, 0 };
+                fields[3] = bq::util::get_hash_64(fields, 3 * sizeof(uint64_t));
+                auto file = bq::file_manager::instance().open_file(path, bq::file_open_mode_enum::read_write);
+                if (!file.is_valid()) {
+                    return false;
+                }
+                const size_t written = bq::file_manager::instance().write_file(file, fields, sizeof(fields), bq::file_manager::seek_option::begin, 32);
+                bq::file_manager::instance().close_file(file);
+                return written == sizeof(fields);
+            }
+
             static void test_recovery(test_result& result)
             {
                 if (!recovery_available()) {
@@ -601,6 +748,18 @@ namespace bq {
                         head.format_meta_addr = 1;
                     }
                     buffer.commit_write_chunk(damaged);
+                    // a counter record, converted on recovery with the anchor saved by the run that wrote it
+                    auto seq = bq::tools::make_size_seq<false>(int32_t(76));
+                    auto counted = buffer.alloc_write_chunk(
+                        static_cast<uint32_t>(sizeof(bq::log_head_fast_def) + seq.get_total()),
+                        bq::platform::high_performance_epoch_ms());
+                    if (first && counted.result == bq::enum_buffer_result_code::success) {
+                        auto& head = *reinterpret_cast<bq::log_head_fast_def*>(counted.data_addr);
+                        head.timestamp_epoch = bq::log_head_base_def::set_fast_counter(recovery_counter());
+                        head.format_meta_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(first));
+                        bq::impl::_do_log_args_fill<false>(counted.data_addr + sizeof(head), seq, int32_t(76));
+                    }
+                    buffer.commit_write_chunk(counted);
                     return buffer.get_version();
                 }();
                 auto* inst = bq::instance_storage::get();
@@ -611,6 +770,12 @@ namespace bq {
                 if (auto* inst1 = bq::instance_storage::get()) {
                     inst1->test_begin_new_run(); // the second buffer construction is the relaunch
                 }
+                // Moves the meta records to the new run, which closes the old run's files, then stands in for an
+                // anchor of another boot: the current clock maps that run's counters to a different time.
+                const uint8_t recover_arg_type = static_cast<uint8_t>(bq::log_arg_type_enum::int32_type);
+                bq::meta_registry::instance().register_format("recover {}", 10, static_cast<uint8_t>(bq::log_level::info), 0,
+                    static_cast<uint8_t>(bq::log_arg_type_enum::string_utf8_type), &recover_arg_type, 1);
+                result.add_result(write_meta_clock_anchor(seg0_path, recovery_anchor()), "fast recovery: previous run's anchor replaced");
                 {
                     bq::log_buffer buffer(config);
                     const auto& thread_info = bq::get_log_thread_info();
@@ -618,6 +783,7 @@ namespace bq {
                     bool found_second = false;
                     bool found_large = false;
                     bool found_recovery_error = false;
+                    bool found_counter = false;
                     bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>> converted;
                     for (int32_t i = 0; i < 64; ++i) {
                         auto chunk = buffer.read_chunk();
@@ -637,6 +803,7 @@ namespace bq {
                             found_second |= valid && first_arg == 74;
                             found_large |= valid && entry.get_log_head().log_format_data_len == 1100000
                                 && first_arg == 75;
+                            found_counter |= valid && first_arg == 76 && entry.get_log_head().timestamp_epoch == recovery_counter_epoch_ms();
                         } else if (bq::log_record_reader::make_recovery_error(buffer,
                                        chunk.data_addr, chunk.data_size, converted, entry)) {
                             found_recovery_error = entry.validate()
@@ -652,6 +819,7 @@ namespace bq {
                     result.add_result(found_large, "fast recovery reads oversize metadata");
                     result.add_result(found_recovery_error,
                         "fast recovery corrupt metadata warning record");
+                    result.add_result(found_counter, "fast recovery converts a counter with the anchor of the run that wrote it");
                 }
                 // The previous run's segments stay within the recovery window
                 // (cur - old_version <= 16); only enable_meta_records of a run further
@@ -1087,7 +1255,7 @@ namespace bq {
                 // the inline path only exists for the 64-bit layout; elsewhere every fast write takes the exported path
                 if (!bq::fast_inline::is_expected_layout(layout)) {
                     write_fast(log, 3001);
-                    result.add_result(bq::fast_inline::get_thread_slot().state.buffer_key == 0, "inline path stays unbound without the expected layout");
+                    result.add_result(bq::fast_inline::get_thread_slot().state_.buffer_key == 0, "inline path stays unbound without the expected layout");
                     return;
                 }
 
@@ -1095,7 +1263,7 @@ namespace bq {
                 write_fast(log, 3001);
                 auto& buffer = buffer_of(log);
                 const auto& info = buffer.get_buffer_info_for_this_thread();
-                const auto& state = bq::fast_inline::get_thread_slot().state;
+                const auto& state = bq::fast_inline::get_thread_slot().state_;
                 auto expect_state_matches = [&](const char* when) {
                     bq::block_node_head* block = info.cur_block_;
                     result.add_result(block && ~state.buffer_key == buffer.get_id(), "thread state: buffer key %s", when);
@@ -1122,7 +1290,7 @@ namespace bq {
                 const uint32_t seq_before_compaction = before_compaction->get_misc_data<bq::log_buffer::block_misc_data>().context_.seq_;
                 before_compaction->get_misc_data<bq::log_buffer::block_misc_data>().need_reallocate_ = true;
                 result.add_result(*state.need_reallocate, "thread state: reallocate flag read through the state");
-                step_inline_clock();
+                check_reallocation_now();
                 write_fast(log, 3010);
                 result.add_result(info.cur_block_ && info.cur_block_->get_misc_data<bq::log_buffer::block_misc_data>().context_.seq_ != seq_before_compaction,
                     "thread state: compaction switched block");
@@ -1154,7 +1322,7 @@ namespace bq {
                     {
                         write_fast(log_, 3002);
                         write_fast(log_, 3003);
-                        bound_ = bq::fast_inline::get_thread_slot().state.buffer_key != 0;
+                        bound_ = bq::fast_inline::get_thread_slot().state_.buffer_key != 0;
                         bq::api::__api_fast_log_bind_thread_state(heap_state_);
                         bound_ = bound_ && heap_state_->buffer_key != 0;
                     }
@@ -1642,7 +1810,7 @@ namespace bq {
                 write_fast_dynamic(log, bq::string("dynamic second {}"), 2);
                 auto* old_block = buffer.get_buffer_info_for_this_thread().cur_block_;
                 old_block->get_misc_data<bq::log_buffer::block_misc_data>().need_reallocate_ = true;
-                step_inline_clock();
+                check_reallocation_now();
                 write_fast(log, 2000);
                 result.add_result(buffer.get_buffer_info_for_this_thread().cur_block_ != old_block,
                     "fast record compaction switched block");
@@ -1718,6 +1886,7 @@ namespace bq {
                 test_inline_wrap(result);
                 test_clock_off_logging_thread(result);
                 test_stale_read_cursor_cache(result);
+                test_counter_records(result);
                 test_generated_category(result);
                 test_level_bitmaps(result);
                 test_site_level_word(result);

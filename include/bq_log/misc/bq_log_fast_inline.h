@@ -33,15 +33,10 @@ namespace bq {
                 && layout.chunk_data_offset == e::chunk_data_offset && layout.block_size_log2 == e::block_size_log2;
         }
 
-        // 64-byte aligned, so the state and the clock's two per-call fields share one cache line. The
-        // padding makes the size a multiple of the alignment, which MSVC otherwise warns about.
-        struct alignas(64) thread_slot {
-            bq::_api_fast_log_thread_state state;
-            bq::platform::fast_clock_thread_cache clock_cache;
-            char padding_[64 - (sizeof(bq::_api_fast_log_thread_state) + sizeof(bq::platform::fast_clock_thread_cache)) % 64];
+        struct thread_slot {
+            bq::_api_fast_log_thread_state state_;
+            uint64_t check_counter_; // the counter at which the block's reallocation request is looked at again
         };
-        static_assert(sizeof(thread_slot) % 64 == 0, "thread_slot must not need compiler padding");
-        static_assert(offsetof(thread_slot, clock_cache) + 2 * sizeof(uint64_t) <= 64, "the per-call fields must share the first cache line");
 
         /// Singletons of one compiled module (an executable, DLL, .so or .dylib), not of the process:
         /// a process can hold several copies of BqLog and they must not share any of this. A template
@@ -68,7 +63,7 @@ namespace bq {
         // Function scope: a TLS static member of a class template gets an init guard on MSVC.
         inline thread_slot& get_thread_slot()
         {
-            static BQ_TLS thread_slot slot = { { 0, nullptr, nullptr, &fast_inline_state<>::allocate_mark, 0, 0 }, {}, {} };
+            static BQ_TLS thread_slot slot = { { 0, nullptr, nullptr, &fast_inline_state<>::allocate_mark, 0, 0 }, 0 };
             return slot;
         }
 
@@ -148,7 +143,7 @@ namespace bq {
             if (status != 1) {
                 return;
             }
-            bq::api::__api_fast_log_bind_thread_state(&get_thread_slot().state);
+            bq::api::__api_fast_log_bind_thread_state(&get_thread_slot().state_);
         }
 
         // 0 written, 1 written and the consumer should be woken, -1 take the slow path
@@ -189,32 +184,37 @@ namespace bq {
 
         // 256 bytes: a few records ahead, far enough to hide a line transfer and short enough to stay in L1
         BQ_INLINE_CONSTEXPR uint32_t prefetch_ahead_blocks = 32;
+        // How often a call looks at the consumer's block reallocation request: about 15 us at 4 GHz, 3 ms at 24 MHz.
+        BQ_INLINE_CONSTEXPR uint64_t check_interval_ticks = UINT64_C(1) << 16;
+        // keeps the two flag bits of the record's first word free for every counter stored
+        BQ_INLINE_CONSTEXPR uint64_t max_check_counter = bq::log_head_counter_flag - check_interval_ticks;
 
         template <typename META, typename FILL>
         bq_forceinline int32_t write(uint64_t buffer_id, const META& meta, uint32_t args_size, const FILL& fill)
         {
             typedef expected_layout l;
             thread_slot& slot = get_thread_slot();
-            const bq::_api_fast_log_thread_state& state = slot.state;
+            const bq::_api_fast_log_thread_state& state = slot.state_;
             BQ_UNLIKELY_IF(~state.buffer_key != buffer_id)
             {
                 return -1;
             }
             // The consumer has usually read this line since the last write (a record ends mid-line), so it is
-            // taken back now, overlapping the transfer with the clock read below.
-            bq::bq_prefetch_write(state.siso_units + (static_cast<size_t>(cursor_at(state.siso_head, expected_layout::head_wt_writing_cursor_cache).load_relaxed() & (state.unit_count - 1)) << expected_layout::block_size_log2));
-            // before the cursors: fewer live values across resync
-            uint64_t epoch_ms;
-            bool new_ms;
-            BQ_UNLIKELY_IF(!bq::platform::fast_clock_read_epoch_ms(slot.clock_cache, epoch_ms, new_ms))
+            // taken back now, overlapping the transfer with the counter read below.
+            bq::bq_prefetch_write(state.siso_units + (static_cast<size_t>(cursor_at(state.siso_head, l::head_wt_writing_cursor_cache).load_relaxed() & (state.unit_count - 1)) << l::block_size_log2));
+            // the record stores the raw counter; the consumer converts it to epoch milliseconds
+            uint64_t counter;
+            BQ_UNLIKELY_IF(!bq::platform::fast_clock_read_counter(counter))
             {
                 return -1;
             }
-            // A reallocation request is a memory optimization the consumer makes; seeing it within a
-            // millisecond is enough, and keeps the block's line off every call.
-            BQ_UNLIKELY_IF(new_ms && *state.need_reallocate)
+            BQ_UNLIKELY_IF(counter >= slot.check_counter_)
             {
-                return -1;
+                BQ_UNLIKELY_IF(*state.need_reallocate || counter >= max_check_counter)
+                {
+                    return -1;
+                }
+                slot.check_counter_ = counter + check_interval_ticks;
             }
             uint8_t* head = state.siso_head;
             uint8_t* blocks = state.siso_units;
@@ -252,7 +252,7 @@ namespace bq {
             const uint32_t chunk_head[2] = { used, record_size };
             memcpy(chunk, chunk_head, sizeof(chunk_head));
             bq::log_head_fast_def record_head;
-            record_head.timestamp_epoch = bq::log_head_base_def::set_fast(epoch_ms);
+            record_head.timestamp_epoch = bq::log_head_base_def::set_fast_counter(counter);
             record_head.format_meta_addr = meta.get();
             memcpy(record, &record_head, sizeof(record_head));
             fill(record + sizeof(bq::log_head_fast_def));
