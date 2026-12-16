@@ -1263,6 +1263,13 @@ namespace bq {
                     result.add_result(bq::fast_inline::get_thread_slot().state_.buffer_key == 0, "inline path stays unbound without the expected layout");
                     return;
                 }
+                // the inline path also needs an anchored fast clock; without one it stays on the slow path
+                bq::platform::fast_clock_anchor clock_anchor = {};
+                if (!bq::platform::fast_clock_get_anchor(clock_anchor)) {
+                    write_fast(log, 3001);
+                    result.add_result(bq::fast_inline::get_thread_slot().state_.buffer_key == 0, "inline path stays unbound without an anchored fast clock");
+                    return;
+                }
 
                 // the pushed thread state describes the block the library sees as current
                 write_fast(log, 3001);
