@@ -985,6 +985,167 @@ namespace bq {
                 test_output_dynamic(bq::log_level::info, "[log buffer] recovery snapshot: releasing the storage...\n");
             }
 
+            // An orphan oversize mmap left without a matching parent in LP (e.g. crash between
+            // oversize commit and LP commit) or a same-version oversize mmap must be discarded
+            // instead of aborting in verify_context, while valid oversize records still recover.
+            void do_orphan_oversize_recovery_test(test_result& result)
+            {
+                if (!recovery_available() || !bq::instance_storage::get()) {
+                    return;
+                }
+                test_output_dynamic(bq::log_level::info, "[log buffer] orphan oversize recovery test begin...\n");
+                auto* inst = bq::instance_storage::get();
+                const bq::string log_name = "log_buffer_orphan_oversize_test";
+                if (auto cleanup_storage = bq::log_storage::create(log_name, true)) {
+                    bq::file_manager::remove_file_or_dir(cleanup_storage->dir());
+                }
+
+                auto read_all_bytes = [](const bq::string& path) -> std::vector<uint8_t> {
+                    std::vector<uint8_t> bytes;
+                    const uint64_t size = bq::file_manager::get_file_size(path);
+                    if (size == 0) {
+                        return bytes;
+                    }
+                    auto fh = bq::file_manager::instance().open_file(path, bq::file_open_mode_enum::read);
+                    if (!fh) {
+                        return bytes;
+                    }
+                    bytes.resize(static_cast<size_t>(size));
+                    const size_t read_len = bq::file_manager::instance().read_file(fh, bytes.data(), bytes.size(), bq::file_manager::seek_option::begin, 0);
+                    bq::file_manager::instance().close_file(fh);
+                    bytes.resize(read_len);
+                    return bytes;
+                };
+
+                auto write_all_bytes = [](const bq::string& path, const std::vector<uint8_t>& bytes) -> bool {
+                    auto fh = bq::file_manager::instance().open_file(path, bq::file_open_mode_enum::read_write | bq::file_open_mode_enum::auto_create);
+                    if (!fh) {
+                        return false;
+                    }
+                    bq::file_manager::instance().truncate_file(fh, 0);
+                    const size_t written = bq::file_manager::instance().write_file(fh, bytes.data(), bytes.size(), bq::file_manager::seek_option::begin, 0);
+                    bq::file_manager::instance().close_file(fh);
+                    return written == bytes.size();
+                };
+
+                constexpr uint32_t oversize_payload_size = 64 * 1024;
+                constexpr uint32_t run1_pattern = 0x11111111u;
+                constexpr uint32_t run2_pattern = 0x22222222u;
+
+                log_buffer_config config;
+                config.log_name = log_name;
+                config.log_categories_name = { "_default" };
+                config.need_recovery = true;
+                config.policy = log_memory_policy::auto_expand_when_full;
+                config.high_frequency_threshold_per_second = 100000;
+                config.default_buffer_size = 4096;
+
+                // Run 1: write one oversize chunk and snapshot its mmap file.
+                std::vector<uint8_t> orphan_os_bytes;
+                inst->test_begin_new_run();
+                {
+                    auto storage = bq::log_storage::create(config.log_name, true);
+                    config.storage = storage.get();
+                    {
+                        bq::log_buffer buffer(config);
+                        auto handle = buffer.alloc_write_chunk(oversize_payload_size, bq::platform::high_performance_epoch_ms());
+                        result.add_result(handle.result == enum_buffer_result_code::success, "orphan oversize: run1 alloc");
+                        if (handle.result == enum_buffer_result_code::success) {
+                            bq::scoped_log_buffer_handle<log_buffer> scoped(buffer, handle);
+                            for (size_t pos = 0; pos + sizeof(uint32_t) <= oversize_payload_size; pos += sizeof(uint32_t)) {
+                                *reinterpret_cast<uint32_t*>(handle.data_addr + pos) = run1_pattern;
+                            }
+                        }
+                    }
+                    orphan_os_bytes = read_all_bytes(storage->os_path(1));
+                    config.storage = nullptr;
+                }
+                result.add_result(!orphan_os_bytes.empty(), "orphan oversize: captured run1 os mmap");
+                if (orphan_os_bytes.empty()) {
+                    return;
+                }
+
+                // Run 2: consume run1 so LP has no run1 parent, write a valid run2 oversize chunk,
+                // then plant the orphan run1 os file and a same-version os file for run3.
+                bq::string orphan_os_path;
+                bq::string same_version_os_path;
+                inst->test_begin_new_run();
+                {
+                    auto storage = bq::log_storage::create(config.log_name, true);
+                    config.storage = storage.get();
+                    {
+                        bq::log_buffer buffer(config);
+                        for (;;) {
+                            auto handle = buffer.read_chunk();
+                            if (handle.result != enum_buffer_result_code::success) {
+                                break;
+                            }
+                            bq::scoped_log_buffer_handle<log_buffer> scoped(buffer, handle);
+                        }
+                        auto handle = buffer.alloc_write_chunk(oversize_payload_size, bq::platform::high_performance_epoch_ms());
+                        result.add_result(handle.result == enum_buffer_result_code::success, "orphan oversize: run2 alloc");
+                        if (handle.result == enum_buffer_result_code::success) {
+                            bq::scoped_log_buffer_handle<log_buffer> scoped(buffer, handle);
+                            for (size_t pos = 0; pos + sizeof(uint32_t) <= oversize_payload_size; pos += sizeof(uint32_t)) {
+                                *reinterpret_cast<uint32_t*>(handle.data_addr + pos) = run2_pattern;
+                            }
+                        }
+                    }
+                    bq::file_manager::create_directory(storage->os_dir());
+                    orphan_os_path = storage->os_path(9991);
+                    result.add_result(write_all_bytes(orphan_os_path, orphan_os_bytes), "orphan oversize: plant orphan os file");
+
+                    std::vector<uint8_t> same_version_os_bytes = orphan_os_bytes;
+                    const uint16_t run3_version = static_cast<uint16_t>(inst->run_version() + 1);
+                    memcpy(same_version_os_bytes.data(), &run3_version, sizeof(run3_version));
+                    same_version_os_path = storage->os_path(9992);
+                    result.add_result(write_all_bytes(same_version_os_path, same_version_os_bytes), "orphan oversize: plant same-version os file");
+                    config.storage = nullptr;
+                }
+
+                // Run 3: recover must not crash on the orphan/same-version os files, must clean them
+                // up, and must still replay run2's valid oversize record intact.
+                inst->test_begin_new_run();
+                {
+                    auto storage = bq::log_storage::create(config.log_name, true);
+                    config.storage = storage.get();
+                    bq::log_buffer recovered(config);
+                    uint32_t recovered_run2_count = 0;
+                    bool content_valid = true;
+                    for (;;) {
+                        auto handle = recovered.read_chunk();
+                        if (handle.result != enum_buffer_result_code::success) {
+                            break;
+                        }
+                        bq::scoped_log_buffer_handle<log_buffer> scoped(recovered, handle);
+                        if (handle.data_size == oversize_payload_size) {
+                            bool all_match = true;
+                            for (size_t pos = 0; pos + sizeof(uint32_t) <= handle.data_size; pos += sizeof(uint32_t)) {
+                                if (*reinterpret_cast<const uint32_t*>(handle.data_addr + pos) != run2_pattern) {
+                                    all_match = false;
+                                    break;
+                                }
+                            }
+                            if (all_match) {
+                                ++recovered_run2_count;
+                            } else {
+                                content_valid = false;
+                            }
+                        } else {
+                            content_valid = false;
+                        }
+                    }
+                    result.add_result(recovered_run2_count == 1 && content_valid,
+                        "orphan oversize: recovered valid run2 oversize chunk (count=%" PRIu32 ")", recovered_run2_count);
+                    result.add_result(!bq::file_manager::is_file(orphan_os_path),
+                        "orphan oversize: orphan os mmap file removed");
+                    result.add_result(!bq::file_manager::is_file(same_version_os_path),
+                        "orphan oversize: same-version os mmap file removed");
+                    config.storage = nullptr;
+                }
+                test_output_dynamic(bq::log_level::info, "[log buffer] orphan oversize recovery test end...\n");
+            }
+
             class fast_mode_test_thread : public bq::platform::thread {
                 log_buffer& buffer_;
 
@@ -1126,6 +1287,7 @@ namespace bq {
                 std::thread recovery_test_thread([this, &result]() {
                     do_recovery_test(result);
                     do_recovery_snapshot_test(result);
+                    do_orphan_oversize_recovery_test(result);
                 });
                 recovery_test_thread.join();
                 return result;

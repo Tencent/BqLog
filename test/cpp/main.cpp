@@ -197,9 +197,12 @@ static void prepare_test_meta_registry()
 int32_t main(int32_t argc, char** argv)
 {
 #if defined(BQ_MSVC)
-    // A debug-CRT assertion otherwise opens a modal dialog and parks the whole job.
+    // A debug-CRT assertion or abort() otherwise opens a modal dialog and parks the whole job.
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
 #if !defined(BQ_WIN)
     // UCRT rejects a zero size and reads _IOLBF as full buffering, so Windows has nothing to
@@ -281,6 +284,18 @@ int32_t main(int32_t argc, char** argv)
         bq::test::test_meta_registry meta_test;
         auto result = meta_test.test();
         result.output("test_meta_registry");
+        return result.is_all_pass() ? 0 : -1;
+    }
+    if (argc > 1 && strcmp(argv[1], "--log-buffer-only") == 0) {
+        bq::test::test_log_buffer buffer_test;
+        auto result = buffer_test.test();
+        result.output("test_log_buffer");
+        return result.is_all_pass() ? 0 : -1;
+    }
+    if (argc > 1 && strcmp(argv[1], "--property-only") == 0) {
+        bq::test::test_property property_test;
+        auto result = property_test.test();
+        result.output("test_property");
         return result.is_all_pass() ? 0 : -1;
     }
 #if defined(BQ_CPP_20)
