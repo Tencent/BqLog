@@ -325,6 +325,11 @@ namespace bq {
             // never re-takes it; the inline fast path reads only the counter. No system clock read on either.
             static void test_clock_off_logging_thread(test_result& result)
             {
+                uint64_t counter = 0;
+                if (!bq::platform::fast_clock_read_counter(counter)) {
+                    result.add_result(true, "fast clock not available, clock off logging thread test skipped");
+                    return;
+                }
                 char name[96];
                 snprintf(name, sizeof(name), "fast_mode_clock_%" PRIu64, bq::platform::high_performance_epoch_ms());
                 const bq::string file_name = bq::string("fast_mode_output/") + name;

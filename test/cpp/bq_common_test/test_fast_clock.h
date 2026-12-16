@@ -292,16 +292,25 @@ namespace bq {
                 uint64_t ms = 0;
                 bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
                 sync.fail_ = true;
-                force_resync(cache);
                 const uint64_t failed_before = []() {
                     bq::platform::fast_clock_stats stats = {};
                     bq::platform::fast_clock_get_stats(stats);
                     return stats.failed_renewals_;
                 }();
+                bool kept = false;
                 uint64_t kept_ms = 0;
-                const bool kept = bq::platform::fast_clock_read_epoch_ms(cache, sync, kept_ms);
                 bq::platform::fast_clock_stats stats = {};
-                bq::platform::fast_clock_get_stats(stats);
+                // A background monitor thread can refresh the shared anchor between force_resync and
+                // the read; retry a few times so this thread's failing sync actually runs.
+                for (uint32_t attempt = 0; attempt < 4; ++attempt) {
+                    force_resync(cache);
+                    kept_ms = 0;
+                    kept = bq::platform::fast_clock_read_epoch_ms(cache, sync, kept_ms);
+                    bq::platform::fast_clock_get_stats(stats);
+                    if (stats.failed_renewals_ > failed_before) {
+                        break;
+                    }
+                }
                 result.add_result(kept && kept_ms != 0, "a failing system clock keeps serving from the last anchor");
                 result.add_result(stats.failed_renewals_ > failed_before, "the failed anchor is counted (%" PRIu64 ")", stats.failed_renewals_ - failed_before);
                 // and a recovered system clock is used again
@@ -443,6 +452,12 @@ namespace bq {
             // reported rather than required to be non-zero here; test_lease_renewal covers the mechanism.
             static void test_lease_reader_only(test_result& result)
             {
+                bq::platform::fast_clock_thread_cache warm_cache = {};
+                offset_sync warm_sync;
+                if (!warm_up(warm_cache, warm_sync)) {
+                    result.add_result(true, "fast clock not available on this machine, reader-only lease test skipped");
+                    return;
+                }
                 const uint64_t renewals_before = global_renewals();
                 uint64_t max_error_ms = 0;
                 bool monotonic = true;
@@ -457,6 +472,12 @@ namespace bq {
             // the system clock off a logging thread.
             static void test_lease_with_worker(test_result& result)
             {
+                bq::platform::fast_clock_thread_cache warm_cache = {};
+                offset_sync warm_sync;
+                if (!warm_up(warm_cache, warm_sync)) {
+                    result.add_result(true, "fast clock not available on this machine, worker lease test skipped");
+                    return;
+                }
                 uint64_t max_error_ms = 0;
                 bool monotonic = true;
                 const uint64_t renewals_before = global_renewals();
@@ -495,7 +516,7 @@ namespace bq {
                     return;
                 }
                 const uint64_t read_ms = precise_epoch_ms();
-                bq::platform::fast_clock_anchor current;
+                bq::platform::fast_clock_anchor current = {};
                 result.add_result(bq::platform::fast_clock_get_anchor(current) && current.frequency_ >= 1000000, "the current anchor is exported");
                 result.add_result(abs_diff(bq::platform::fast_clock_anchor_epoch_ms(current, counter), read_ms) <= 2, "a counter converts by the exported anchor");
                 bq::platform::thread::sleep(20);
