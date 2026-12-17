@@ -466,7 +466,7 @@ namespace bq {
             return fast_log_slow_step::skip;
         }
         const uint32_t* level_word = bq::fast_inline::load_level_word_acquire(site);
-        if (site.format_meta_addr == fast_log_refused_meta) {
+        if (bq::fast_inline::load_meta_addr_relaxed(site) == fast_log_refused_meta) {
             return fast_log_slow_step::fallback;
         }
         const bool inited = level_word != &bq::fast_inline::fast_inline_state<>::no_level;
