@@ -204,6 +204,52 @@ namespace bq {
                 result.add_result(lines == 5, "every record arrives (%" PRIu64 " of 5)", static_cast<uint64_t>(lines));
             }
 
+            // The inline path reads a site relaxed, so on a weakly ordered CPU it can see the published level word before
+            // the other fields. Each such field still holding its initial value must send the call to the slow path.
+            static void test_partially_visible_site(test_result& result)
+            {
+                char name[96];
+                snprintf(name, sizeof(name), "fast_mode_partial_site_%" PRIu64, bq::platform::high_performance_epoch_ms());
+                const bq::string file_name = bq::string("fast_mode_output/") + name;
+                bq::log log = bq::log::create_log(name, (bq::string("log.high_perform_mode_freq_threshold_per_second=1\n") + "appenders_config.test.type=text_file\n" + "appenders_config.test.levels=[all]\n" + "appenders_config.test.file_name=" + file_name + "\n" + "appenders_config.test.base_dir_type=0\n" + "appenders_config.test.enable_rolling_log_file=false\n").c_str());
+                result.add_result(log.is_valid(), "partial site log create");
+                if (!log.is_valid()) {
+                    return;
+                }
+                alignas(8) static bq::_api_fast_log_site_handle site = BQ_FAST_LOG_SITE_INITIALIZER;
+                for (int32_t i = 0; i < 4; ++i) {
+                    bq::fast_log_call(site, log, bq::log_level::info, "partial site warm");
+                }
+                const auto& state = bq::fast_inline::get_thread_slot().state_;
+                if (~state.buffer_key != site.buffer_id || state.siso_head == nullptr) {
+                    result.add_result(true, "inline path not bound on this platform, partial site test skipped");
+                    return;
+                }
+                result.add_result(bq::fast_log_inline(site, bq::log_level::info, 0, [](uint8_t*) {}), "the complete site writes inline");
+                typedef bq::fast_inline::expected_layout l;
+                const auto& writing = bq::fast_inline::cursor_at(state.siso_head, l::head_wt_writing_cursor_cache);
+                alignas(8) bq::_api_fast_log_site_handle no_meta = site;
+                no_meta.format_meta_addr = 0;
+                const uint32_t before_meta = writing.load_relaxed();
+                result.add_result(!bq::fast_log_inline(no_meta, bq::log_level::info, 0, [](uint8_t*) {}) && writing.load_relaxed() == before_meta,
+                    "a site whose meta address is not visible yet takes the slow path and writes nothing");
+                alignas(8) bq::_api_fast_log_site_handle no_buffer = site;
+                no_buffer.buffer_id = 0;
+                const uint32_t before_buffer = writing.load_relaxed();
+                result.add_result(!bq::fast_log_inline(no_buffer, bq::log_level::info, 0, [](uint8_t*) {}) && writing.load_relaxed() == before_buffer,
+                    "a site whose buffer id is not visible yet takes the slow path and writes nothing");
+                alignas(8) bq::_api_fast_log_site_handle no_level = site;
+                no_level.level_word = &bq::fast_inline::fast_inline_state<>::no_level;
+                result.add_result(!bq::fast_log_inline(no_level, bq::log_level::info, 0, [](uint8_t*) {}), "a site whose level word is not visible yet takes the slow path");
+                log.force_flush();
+                const bq::string data = bq::file_manager::read_all_text(TO_ABSOLUTE_PATH(file_name + "_1.log", 0));
+                size_t lines = 0;
+                for (size_t pos = data.find("partial site warm"); pos != bq::string::npos; pos = data.find("partial site warm", pos + 1)) {
+                    ++lines;
+                }
+                result.add_result(lines == 5, "only the complete site's records arrive (%" PRIu64 " of 5)", static_cast<uint64_t>(lines));
+            }
+
             // The inline path stores the raw counter and the consumer converts it. Headers up to 2.8.4 (layout 4) and the
             // slow path store epoch milliseconds; the core reads both, record by record, even within one ring.
             static void test_counter_records(test_result& result)
@@ -1899,6 +1945,7 @@ namespace bq {
                 test_clock_off_logging_thread(result);
                 test_stale_read_cursor_cache(result);
                 test_counter_records(result);
+                test_partially_visible_site(result);
                 test_generated_category(result);
                 test_level_bitmaps(result);
                 test_site_level_word(result);

@@ -141,11 +141,9 @@ namespace bq {
         bq_forceinline bool fast_impl(const bq::log& l, const Args&... args)
         {
             auto& site = fast_info_site_holder<F, static_cast<uint8_t>(LEVEL), CAT, fast_wire_of<Args>()...>::site.value;
-            // A registers the format and publishes the site, B writes a record through it, C reads
-            // that record in the appender. With a relaxed read B has no edge from A, so C would
-            // dereference an entry A may not have published to it; the acquire here orders B after
-            // A, and the ring buffer's release/acquire passes that edge on to C.
-            const uint64_t v = BQ_PACK_ACCESS_BY_TYPE(site.v, bq::platform::atomic<uint64_t>).load_acquire();
+            // relaxed, as load_level_word_relaxed: v is published in one store, so a read sees 0 (refused by the level
+            // test) or the final value, and the ring's store-release orders it before the record reaches the consumer
+            const uint64_t v = BQ_PACK_ACCESS_BY_TYPE(site.v, bq::platform::atomic<uint64_t>).load_relaxed();
             const uint32_t word = log_access::level_words(l)[CAT];
             // no arguments: the record is just the head, so nothing to size or fill
             if constexpr (sizeof...(Args) == 0) {

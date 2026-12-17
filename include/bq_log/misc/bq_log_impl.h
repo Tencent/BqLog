@@ -429,13 +429,13 @@ namespace bq {
                 category_index, static_cast<uint8_t>(bq::tools::_is_bq_log_format_type<STR>::arg_type),
                 reinterpret_cast<const char*>(&normalized[sizeof(uint32_t)]),
                 static_cast<uint32_t>(format_size), arg_types, arg_count)) {
-            site.format_meta_addr = fast_log_refused_meta;
+            bq::fast_inline::store_meta_addr_relaxed(site, fast_log_refused_meta);
             return false;
         }
-        // publish level_word last with release order: the inline path reads it with acquire and
-        // must never observe a site whose meta address or buffer id is not yet visible
-        site.format_meta_addr = new_site.format_meta_addr;
-        site.buffer_id = new_site.buffer_id;
+        // level_word is published last with release order; the inline path reads the meta address and the buffer id
+        // relaxed, so they are atomic stores (each changes once, from its initial value, which the inline path refuses)
+        bq::fast_inline::store_meta_addr_relaxed(site, new_site.format_meta_addr);
+        bq::fast_inline::store_buffer_id_relaxed(site, new_site.buffer_id);
         site.log_id = new_site.log_id;
         site.buffer_ptr = new_site.buffer_ptr;
         bq::fast_inline::store_level_word_release(site, new_site.level_word);
@@ -546,12 +546,12 @@ namespace bq {
     bq_forceinline bool fast_log_inline(const bq::_api_fast_log_site_handle& site, bq::log_level level,
         uint32_t args_size, const FILL& fill)
     {
-        const uint32_t* level_word = bq::fast_inline::load_level_word_acquire(site);
+        const uint32_t* level_word = bq::fast_inline::load_level_word_relaxed(site);
         BQ_UNLIKELY_IF(((*level_word >> static_cast<uint32_t>(level)) & 1U) == 0)
         {
             return false;
         }
-        const int32_t result = bq::fast_inline::write(site.buffer_id,
+        const int32_t result = bq::fast_inline::write(bq::fast_inline::load_buffer_id_relaxed(site),
             bq::fast_inline::fast_meta_by_site { &site }, args_size, fill);
         BQ_UNLIKELY_IF(result > 0)
         {

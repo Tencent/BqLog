@@ -109,16 +109,56 @@ namespace bq {
             site_init_guard& operator=(const site_init_guard&) = delete;
         };
 
-        // level_word is the publication field of a fast site: the other fields are plain stores before it
-        // and may only be read after an acquire load of it returned the initialized value.
+        // The site is packed: under -Waddress-of-packed-member a member's address is only taken through the struct's
+        // own address plus its offset, which stays a byte pointer all the way to the cast helper.
+        static_assert(offsetof(bq::_api_fast_log_site_handle, format_meta_addr) == 0, "fast log site ABI");
+        static_assert(offsetof(bq::_api_fast_log_site_handle, buffer_id) == 8, "fast log site ABI");
+        static_assert(offsetof(bq::_api_fast_log_site_handle, level_word) == 32, "fast log site ABI");
+
+        template <typename ATOMIC>
+        bq_forceinline ATOMIC& site_field(const bq::_api_fast_log_site_handle& site, size_t offset)
+        {
+            return bq::__bq_macro_force_cast_ignore_alignment_warning<ATOMIC>(reinterpret_cast<const char*>(&site) + offset);
+        }
+
+        // level_word is the publication field of a fast site: the other fields are stored before it, and the slow
+        // path reads them only after an acquire load of it returned the initialized value.
         bq_forceinline const uint32_t* load_level_word_acquire(const bq::_api_fast_log_site_handle& site)
         {
-            return BQ_PACK_ACCESS_BY_TYPE(site.level_word, bq::platform::atomic<const uint32_t*>).load_acquire();
+            return site_field<bq::platform::atomic<const uint32_t*>>(site, offsetof(bq::_api_fast_log_site_handle, level_word)).load_acquire();
+        }
+
+        // The inline path reads the site relaxed (an acquire is an ldapr per call on ARM). On the 64-bit targets it runs
+        // on, the ring's store-release orders this read before the record is published, so the consumer still sees what
+        // the initializing thread wrote before the site. A field read too early shows its initial value, which fails.
+        bq_forceinline const uint32_t* load_level_word_relaxed(const bq::_api_fast_log_site_handle& site)
+        {
+            return site_field<bq::platform::atomic<const uint32_t*>>(site, offsetof(bq::_api_fast_log_site_handle, level_word)).load_relaxed();
+        }
+
+        bq_forceinline uint64_t load_meta_addr_relaxed(const bq::_api_fast_log_site_handle& site)
+        {
+            return site_field<bq::platform::atomic<uint64_t>>(site, offsetof(bq::_api_fast_log_site_handle, format_meta_addr)).load_relaxed();
+        }
+
+        bq_forceinline uint64_t load_buffer_id_relaxed(const bq::_api_fast_log_site_handle& site)
+        {
+            return site_field<bq::platform::atomic<uint64_t>>(site, offsetof(bq::_api_fast_log_site_handle, buffer_id)).load_relaxed();
         }
 
         bq_forceinline void store_level_word_release(bq::_api_fast_log_site_handle& site, const uint32_t* word)
         {
-            BQ_PACK_ACCESS_BY_TYPE(site.level_word, bq::platform::atomic<const uint32_t*>).store_release(word);
+            site_field<bq::platform::atomic<const uint32_t*>>(site, offsetof(bq::_api_fast_log_site_handle, level_word)).store_release(word);
+        }
+
+        bq_forceinline void store_meta_addr_relaxed(bq::_api_fast_log_site_handle& site, uint64_t meta_addr)
+        {
+            site_field<bq::platform::atomic<uint64_t>>(site, offsetof(bq::_api_fast_log_site_handle, format_meta_addr)).store_relaxed(meta_addr);
+        }
+
+        bq_forceinline void store_buffer_id_relaxed(bq::_api_fast_log_site_handle& site, uint64_t buffer_id)
+        {
+            site_field<bq::platform::atomic<uint64_t>>(site, offsetof(bq::_api_fast_log_site_handle, buffer_id)).store_relaxed(buffer_id);
         }
 
         typedef bq::platform::atomic_trivially_constructible<uint32_t> cursor;
@@ -178,12 +218,24 @@ namespace bq {
             const bq::_api_fast_log_site_handle* site;
             bq_forceinline uint64_t get() const
             {
-                return BQ_PACK_ACCESS_BY_TYPE(site->format_meta_addr, bq::platform::atomic<uint64_t>).load_relaxed();
+                return load_meta_addr_relaxed(*site);
             }
         };
 
-        // 256 bytes: a few records ahead, far enough to hide a line transfer and short enough to stay in L1
+#if defined(BQ_X86)
+        // Ring lines are requested 256 bytes ahead, which hides taking them back from the consumer's core (measured on x86).
+        // Apple silicon (128 byte lines, hardware store prefetch) only pays the issue slots; other ARM cores are unmeasured.
         BQ_INLINE_CONSTEXPR uint32_t prefetch_ahead_blocks = 32;
+        bq_forceinline void prefetch_ring_write(const void* address)
+        {
+            bq::bq_prefetch_write(address);
+        }
+#else
+        BQ_INLINE_CONSTEXPR uint32_t prefetch_ahead_blocks = 0;
+        bq_forceinline void prefetch_ring_write(const void*)
+        {
+        }
+#endif
         // How often a call looks at the consumer's block reallocation request: about 15 us at 4 GHz, 3 ms at 24 MHz.
         BQ_INLINE_CONSTEXPR uint64_t check_interval_ticks = UINT64_C(1) << 16;
         // keeps the two flag bits of the record's first word free for every counter stored
@@ -199,10 +251,7 @@ namespace bq {
             {
                 return -1;
             }
-            // The consumer has usually read this line since the last write (a record ends mid-line), so it is
-            // taken back now, overlapping the transfer with the counter read below.
-            bq::bq_prefetch_write(state.siso_units + (static_cast<size_t>(cursor_at(state.siso_head, l::head_wt_writing_cursor_cache).load_relaxed() & (state.unit_count - 1)) << l::block_size_log2));
-            // the record stores the raw counter; the consumer converts it to epoch milliseconds
+            // read first, so its latency overlaps the loads below; the consumer converts it to epoch milliseconds
             uint64_t counter;
             BQ_UNLIKELY_IF(!bq::platform::fast_clock_read_counter(counter))
             {
@@ -234,34 +283,40 @@ namespace bq {
                 used = count - index + ((record_size + (1U << l::block_size_log2) - 1) >> l::block_size_log2);
                 record = blocks;
             }
-            BQ_UNLIKELY_IF(read_cursor_cache + count - write_cursor < used)
+            uint32_t free_space = read_cursor_cache + count - write_cursor;
+            BQ_UNLIKELY_IF(free_space < used)
             {
                 // the cache can be a whole lap old: reload it here, as alloc_write_chunk does, rather than
                 // sending a record that fits to the slow path
                 read_cursor_cache = cursor_at(head, l::head_reading_cursor).load_acquire();
                 cursor_at(head, l::head_wt_reading_cursor_cache).store_relaxed(read_cursor_cache);
-                BQ_UNLIKELY_IF(read_cursor_cache + count - write_cursor < used)
+                free_space = read_cursor_cache + count - write_cursor;
+                BQ_UNLIKELY_IF(free_space < used)
                 {
                     return -1;
                 }
             }
-            // A ring line was last read by the consumer, so the first store to it stalls on taking it back.
-            // Asking for it a few records ahead hides that.
-            bq::bq_prefetch_write(blocks + (static_cast<size_t>((index + used + prefetch_ahead_blocks) & (count - 1)) << l::block_size_log2));
+            // a site read relaxed can still show its initial meta address
+            const uint64_t meta_addr = meta.get();
+            BQ_UNLIKELY_IF(meta_addr == 0)
+            {
+                return -1;
+            }
+            prefetch_ring_write(blocks + (static_cast<size_t>((index + used + prefetch_ahead_blocks) & (count - 1)) << l::block_size_log2));
             // one 8 byte store: the block count and the size sit side by side in the chunk head
             const uint32_t chunk_head[2] = { used, record_size };
             memcpy(chunk, chunk_head, sizeof(chunk_head));
             bq::log_head_fast_def record_head;
             record_head.timestamp_epoch = bq::log_head_base_def::set_fast_counter(counter);
-            record_head.format_meta_addr = meta.get();
+            record_head.format_meta_addr = meta_addr;
             memcpy(record, &record_head, sizeof(record_head));
             fill(record + sizeof(bq::log_head_fast_def));
             const uint32_t new_cursor = write_cursor + used;
             cursor_at(head, l::head_wt_writing_cursor_cache).store_relaxed(new_cursor);
             cursor_at(head, l::head_writing_cursor).store_release(new_cursor);
-            // same edge-triggered rule as siso_ring_buffer::alloc_write_chunk; the consumer owns the read
-            // cursor's line, so it is requested a few records before the edge needs it
-            const uint32_t to_half = static_cast<uint32_t>(read_cursor_cache + state.half_unit_count - write_cursor - 1);
+            // same edge-triggered rule as siso_ring_buffer::alloc_write_chunk (half_unit_count is count / 2). Where
+            // ring prefetch is on, the read cursor's line, owned by the consumer, is requested before the edge needs it.
+            const uint32_t to_half = free_space - (count >> 1) - 1;
             BQ_UNLIKELY_IF(to_half < used + prefetch_ahead_blocks)
             {
                 BQ_LIKELY_IF(to_half >= used)
