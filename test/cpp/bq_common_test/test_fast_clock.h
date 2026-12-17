@@ -312,6 +312,7 @@ namespace bq {
                     if (stats.failed_renewals_ > failed_before) {
                         break;
                     }
+                    bq::platform::thread::sleep(1);
                 }
                 result.add_result(kept && kept_ms != 0, "a failing system clock keeps serving from the last anchor");
                 result.add_result(stats.failed_renewals_ > failed_before, "the failed anchor is counted (%" PRIu64 ")", stats.failed_renewals_ - failed_before);
