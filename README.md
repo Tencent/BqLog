@@ -1,6 +1,6 @@
 # BqLog benchmark (updated 2026-12-17)
 
-Cross-library logging benchmark for **BqLog 2.8.4**: the code, the runner scripts and the raw data behind [docs/BENCHMARK.md](https://github.com/Tencent/BqLog/blob/develop/docs/BENCHMARK.md) ([简体中文](https://github.com/Tencent/BqLog/blob/develop/docs/BENCHMARK_CHS.md)). The Windows and WSL2 Linux results were refreshed on 2026-12-17 with the latest library versions; `results_mac` is from the October 2026 BqLog 2.6.0 run. Benchmarks of other versions: [index on the `benchmark` branch](https://github.com/Tencent/BqLog/tree/benchmark).
+Cross-library logging benchmark for **BqLog 2.8.5**: the code, the runner scripts and the raw data behind [docs/BENCHMARK.md](https://github.com/Tencent/BqLog/blob/develop/docs/BENCHMARK.md) ([简体中文](https://github.com/Tencent/BqLog/blob/develop/docs/BENCHMARK_CHS.md)). The macOS, Windows and WSL2 Linux results were refreshed on 2026-12-17 with the latest library versions. Benchmarks of other versions: [index on the `benchmark` branch](https://github.com/Tencent/BqLog/tree/benchmark).
 
 Third-party libraries are fetched at build time and are not part of this repository; their licenses are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
@@ -15,7 +15,7 @@ BqLog C++ is built in both its normal mode (`log.info`) and its fast mode (`BQ_L
 
 | Library | Version | Configuration |
 |---|---|---|
-| BqLog | 2.8.4 (built from the main repository's `src/` at `46216423`) | default configuration |
+| BqLog | 2.8.5 (built from the main repository's `src/` at `b0de29e8`) | default configuration |
 | quill | v14.1.0 | `BoundedBlocking` 64 KiB per thread; `UnboundedBlocking` in the growing group |
 | fmtlog | v2.3.0 | `FMTLOG_BLOCK=1` (its default drops entries when the queue is full) |
 | spdlog | v1.17.0 | async, 8192 slots, blocking overflow policy |
@@ -24,12 +24,12 @@ BqLog C++ is built in both its normal mode (`log.info`) and its fast mode (`BQ_L
 
 ## How to run
 
-`benchmark/cross` builds BqLog from the main repository's `src/` and `CMake_utils.txt`, so put this branch's `benchmark/` directory into a checkout of [develop](https://github.com/Tencent/BqLog/tree/develop) at commit `46216423` first:
+`benchmark/cross` builds BqLog from the main repository's `src/` and `CMake_utils.txt`, so put this branch's `benchmark/` directory into a checkout of [develop](https://github.com/Tencent/BqLog/tree/develop) at commit `b0de29e8` first:
 
 ```
 git clone -b develop https://github.com/Tencent/BqLog.git
 cd BqLog
-git checkout 46216423
+git checkout b0de29e8
 git fetch origin benchmarks/2.6.0
 git checkout origin/benchmarks/2.6.0 -- benchmark README.md THIRD_PARTY_LICENSES.md
 ```
@@ -74,7 +74,7 @@ python3 benchmark/cross/make_tables.py benchmark/cross/run en charts   # Mermaid
 
 ## Results
 
-`benchmark/cross/results_mac/`: Apple M4 Pro (10 performance + 4 efficiency cores), 48 GB, macOS 15.6.1, Apple clang 17, 2026-10-05 (BqLog 2.6.0, quill 13.0.0).
+`benchmark/cross/results_mac/`: Mac mini, Apple M4 Pro (8 performance + 4 efficiency cores), 64 GB, macOS 27.2.1, Apple clang 21 Release arm64, OpenJDK 23.0.2, 2026-12-17, BqLog 2.8.5 built from `develop` (`b0de29e8`), quill v14.1.0, fmtlog v2.3.0, spdlog v1.17.0, glog v0.7.1, Log4j2 2.26.1 + Disruptor 4.0.0.
 
 - `results.csv`: throughput, every round (`lib,test,threads,ms,cpu_ms,peak_mb`)
 - `latency.csv`: latency on the logging thread, every round
