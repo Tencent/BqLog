@@ -63,7 +63,8 @@ for _ in range(100):
     log.get_log_by_name("gil_deadlock_log")
 stop.set()
 writer_thread.join()
-log.register_console_callback(None)
+if len(sys.argv) < 3 or sys.argv[2] != "keep_cb":
+    log.register_console_callback(None)
 '''
 
 
@@ -73,14 +74,21 @@ class test_log_gil_deadlock(test_base):
 
     def test(self):
         result = test_result()
-        for mode in ("async", "sync"):
+        cases = (
+            ("async", False),
+            ("sync", False),
+            ("async", True),
+        )
+        for mode, keep_cb in cases:
+            label = "{} log{}".format(mode, " (exit with active callback)" if keep_cb else "")
+            cmd = [sys.executable, "-", mode] + (["keep_cb"] if keep_cb else [])
             try:
-                completed = subprocess.run([sys.executable, "-", mode], input=CHILD_SCRIPT.encode("utf-8"),
+                completed = subprocess.run(cmd, input=CHILD_SCRIPT.encode("utf-8"),
                                            timeout=TIMEOUT_SECONDS)
                 result.add_result(completed.returncode == 0,
-                    "{} log: calls finish while a console callback is running, exit code {}".format(
-                        mode, completed.returncode))
+                    "{}: calls finish while a console callback is running, exit code {}".format(
+                        label, completed.returncode))
             except subprocess.TimeoutExpired:
                 result.add_result(False,
-                    "{} log: reset_config, create_log or set_appender_enable deadlocked with a console callback registered".format(mode))
+                    "{}: reset_config, create_log or set_appender_enable deadlocked with a console callback registered".format(label))
         return result

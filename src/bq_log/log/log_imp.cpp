@@ -577,13 +577,20 @@ namespace bq {
         }
 #endif
         constexpr uint64_t flush_io_min_interval_ms = 100;
+        constexpr uint32_t max_records_per_normal_pass = 4096;
         uint64_t current_epoch_ms = 0;
+        uint32_t processed_count = 0;
         bool did_work = false;
+        auto& mgr = log_manager::instance();
         while (true) {
+            if (!is_force_flush && (processed_count >= max_records_per_normal_pass || mgr.has_pending_logs_write())) {
+                break;
+            }
             auto read_chunk = buffer_->read_chunk();
             scoped_log_buffer_handle<log_buffer> scoped_read_chunk(*buffer_, read_chunk);
             if (read_chunk.result == enum_buffer_result_code::success) {
                 did_work = true;
+                ++processed_count;
                 bq::log_entry_handle log_item(read_chunk.data_addr, read_chunk.data_size);
                 bool recovery_error = false;
                 if (!log_record_reader::read(*buffer_, read_chunk.data_addr, read_chunk.data_size,

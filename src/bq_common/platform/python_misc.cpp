@@ -75,7 +75,26 @@ namespace bq {
             // Update m_methods pointer in case the array was reallocated
             module_def.m_methods = merged.begin();
 
-            return PyModule_Create(&module_def);
+            PyObject* mod = PyModule_Create(&module_def);
+            if (!mod) {
+                return nullptr;
+            }
+            if (PyObject_HasAttrString(mod, "uninit")) {
+                PyObject* uninit_fn = PyObject_GetAttrString(mod, "uninit");
+                if (uninit_fn) {
+                    PyObject* atexit_mod = PyImport_ImportModule("atexit");
+                    if (atexit_mod) {
+                        PyObject* reg_res = PyObject_CallMethod(atexit_mod, "register", "O", uninit_fn);
+                        Py_XDECREF(reg_res);
+                        Py_DECREF(atexit_mod);
+                    }
+                    Py_DECREF(uninit_fn);
+                }
+                if (PyErr_Occurred()) {
+                    PyErr_Clear();
+                }
+            }
+            return mod;
         }
 
 #ifdef BQ_DYNAMIC_LIB
