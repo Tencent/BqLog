@@ -26,7 +26,7 @@ import threading
 import time
 from bq.log import log
 
-mode = sys.argv[1]
+mode, case = sys.argv[1:]
 config = ("log.thread_mode=" + mode + "\n"
           "appenders_config.Console.type=console\n"
           "appenders_config.Console.levels=[all]\n")
@@ -36,6 +36,19 @@ cb = lambda *args: callbacks.__setitem__(0, callbacks[0] + 1)
 log.set_console_buffer_enable(False)
 log.register_console_callback(cb)
 log_inst = log.create_log("gil_deadlock_log", config)
+if case == "self_unregister":
+    done = threading.Event()
+
+    def once(*args):
+        log.register_console_callback(None)
+        done.set()
+
+    log.register_console_callback(once)
+    log_inst.info("unregister")
+    if not done.wait(5):
+        raise RuntimeError("callback could not unregister itself")
+    sys.exit(0)
+
 stop = threading.Event()
 
 
@@ -63,7 +76,8 @@ for _ in range(100):
     log.get_log_by_name("gil_deadlock_log")
 stop.set()
 writer_thread.join()
-log.register_console_callback(None)
+if case == "unregister":
+    log.register_console_callback(None)
 '''
 
 
@@ -73,14 +87,16 @@ class test_log_gil_deadlock(test_base):
 
     def test(self):
         result = test_result()
-        for mode in ("async", "sync"):
+        for mode, case in (("sync", "self_unregister"), ("async", "self_unregister"),
+                           ("async", "unregister"), ("sync", "unregister"), ("async", "exit")):
+            label = "{} {}".format(mode, case)
             try:
-                completed = subprocess.run([sys.executable, "-", mode], input=CHILD_SCRIPT.encode("utf-8"),
+                completed = subprocess.run([sys.executable, "-", mode, case], input=CHILD_SCRIPT.encode("utf-8"),
                                            timeout=TIMEOUT_SECONDS)
                 result.add_result(completed.returncode == 0,
                     "{} log: calls finish while a console callback is running, exit code {}".format(
-                        mode, completed.returncode))
+                        label, completed.returncode))
             except subprocess.TimeoutExpired:
                 result.add_result(False,
-                    "{} log: reset_config, create_log or set_appender_enable deadlocked with a console callback registered".format(mode))
+                    "{} log: console callback timed out".format(label))
         return result

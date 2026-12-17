@@ -76,7 +76,7 @@ namespace bq {
             return 0;
         }
 
-        bq::platform::scoped_spin_lock_write_crazy scoped_lock(logs_lock_);
+        scoped_logs_write_lock scoped_lock(*this);
         auto current_phase = phase_.load();
 
         switch (current_phase) {
@@ -163,7 +163,7 @@ namespace bq {
             return 0;
         }
 
-        bq::platform::scoped_spin_lock_write_crazy scoped_lock(logs_lock_);
+        scoped_logs_write_lock scoped_lock(*this);
         auto current_phase = phase_.load();
 
         switch (current_phase) {
@@ -193,6 +193,13 @@ namespace bq {
 
     bool log_manager::process_by_worker(log_imp* target_log, bool is_force_flush)
     {
+        // Let a waiting writer acquire the lock before starting another read pass.
+        while (has_waiting_writer()) {
+            if (phase_.load_relaxed() != phase::working) {
+                return false;
+            }
+            bq::platform::thread::yield();
+        }
         bq::platform::scoped_spin_lock_read_crazy scoped_lock(logs_lock_);
         if (phase::working != phase_.load(bq::platform::memory_order::relaxed)) {
             return false;
@@ -202,6 +209,9 @@ namespace bq {
             did_work = target_log->process(is_force_flush);
         } else {
             for (decltype(log_imp_list_)::size_type i = 0; i < log_imp_list_.size(); ++i) {
+                if (!is_force_flush && has_waiting_writer()) {
+                    return true;
+                }
                 auto& log_impl = log_imp_list_[i];
                 if (log_impl->get_thread_mode() == log_thread_mode::async) {
                     did_work = log_imp_list_[i]->process(is_force_flush) || did_work;
@@ -213,7 +223,7 @@ namespace bq {
 
     void log_manager::force_flush_all()
     {
-        bq::platform::scoped_spin_lock_write_crazy scoped_lock(logs_lock_);
+        scoped_logs_write_lock scoped_lock(*this);
         scoped_thread_check_disable disable_helper;
         (void)disable_helper;
         for (decltype(log_imp_list_)::size_type i = 0; i < log_imp_list_.size(); ++i) {
@@ -253,7 +263,7 @@ namespace bq {
             break;
         case log_thread_mode::async:
         case log_thread_mode::independent: {
-            bq::platform::scoped_spin_lock_write_crazy scoped_lock(logs_lock_);
+            scoped_logs_write_lock scoped_lock(*this);
             scoped_thread_check_disable disable_helper;
             (void)disable_helper;
             log->process(true);
@@ -272,7 +282,7 @@ namespace bq {
             assert(false && "test_crash_log supports async logs only");
             return;
         }
-        bq::platform::scoped_spin_lock_write_crazy scoped_lock(logs_lock_);
+        scoped_logs_write_lock scoped_lock(*this);
         for (decltype(log_imp_list_)::size_type i = 0; i < log_imp_list_.size(); ++i) {
             if (log_imp_list_[i].get() == log) {
                 log_imp_list_.erase(log_imp_list_.begin() + static_cast<ptrdiff_t>(i));
@@ -287,7 +297,7 @@ namespace bq {
         if (!log) {
             return;
         }
-        bq::platform::scoped_spin_lock_write_crazy scoped_lock(logs_lock_);
+        scoped_logs_write_lock scoped_lock(*this);
         log->test_teardown_appenders();
     }
 
@@ -297,7 +307,7 @@ namespace bq {
         if (!log) {
             return;
         }
-        bq::platform::scoped_spin_lock_write_crazy scoped_lock(logs_lock_);
+        scoped_logs_write_lock scoped_lock(*this);
         log->sync_process(true);
     }
 #endif

@@ -13,6 +13,7 @@ Internal log invoker that wraps the _bqlog C Extension module.
 All functions use snake_case and map 1:1 to the C extension functions.
 """
 
+import atexit
 import platform
 import sys
 
@@ -31,6 +32,9 @@ except ImportError:
             platform.system(), platform.machine(), sys.version.split()[0]
         )
     )
+
+
+atexit.register(_bqlog.uninit)
 
 
 def get_log_version():

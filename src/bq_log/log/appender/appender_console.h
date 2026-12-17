@@ -24,7 +24,7 @@ namespace bq {
             bq::platform::spin_lock lock_;
 
         public:
-            void register_callback(bq::type_func_ptr_console_callback callback);
+            void register_callback(bq::type_func_ptr_console_callback callback, bq::type_func_ptr_console_callback expected = nullptr);
         };
 
         class console_buffer {

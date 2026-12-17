@@ -113,7 +113,7 @@ namespace bq {
         // own address plus its offset, which stays a byte pointer all the way to the cast helper.
         static_assert(offsetof(bq::_api_fast_log_site_handle, format_meta_addr) == 0, "fast log site ABI");
         static_assert(offsetof(bq::_api_fast_log_site_handle, buffer_id) == 8, "fast log site ABI");
-        static_assert(offsetof(bq::_api_fast_log_site_handle, level_word) == 32, "fast log site ABI");
+        static_assert(offsetof(bq::_api_fast_log_site_handle, level_word) == 3 * sizeof(uint64_t) + sizeof(void*), "fast log site ABI");
 
         template <typename ATOMIC>
         bq_forceinline ATOMIC& site_field(const bq::_api_fast_log_site_handle& site, size_t offset)
