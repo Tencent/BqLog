@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 - **Latency**: improved call latency in C++ fast mode (`BQ_LOG_FAST_*`, `fast_info`).
+- **Bug fix**: Python wrapper: calling APIs that acquire internal locks (such as `create_log`, `reset_config`, `set_appender_enable`, or `uninit`) while a Python console callback is active could deadlock on the GIL; all lock-acquiring Python API entry points now release the GIL around native calls. Thanks to [@00z5a](https://github.com/00z5a) for the report and initial fix ([#106](https://github.com/Tencent/BqLog/pull/106)).
+- **Bug fix**: crash recovery: recovering an orphan or same-version oversize mmap chunk (e.g. after a process kill mid-write) could trigger `SIGABRT` in `log_buffer::verify_context`; also fixed uninitialized string move-assignment and missing self-assignment guard in `property_value` that could crash under non-zeroing allocators such as jemalloc.
 
 ## [v2.8.4] - 2026-11-27
 - **Godot 4 support (GDExtension)**: official `addons/bqlog` plugin for Godot 4.2+ covering Windows (`x86_64`, `arm64`), macOS (`universal`), Linux (`x86_64`, `arm64`), Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), HarmonyOS / OpenHarmony (`arm64-v8a`, `armeabi-v7a`, `x86_64`), and iOS (dynamic `.xcframework`).
