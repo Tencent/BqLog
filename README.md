@@ -1,6 +1,6 @@
-# BqLog benchmark (updated 2026-12-15)
+# BqLog benchmark (updated 2026-12-17)
 
-Cross-library logging benchmark for **BqLog 2.8.4**: the code, the runner scripts and the raw data behind [docs/BENCHMARK.md](https://github.com/Tencent/BqLog/blob/develop/docs/BENCHMARK.md) ([简体中文](https://github.com/Tencent/BqLog/blob/develop/docs/BENCHMARK_CHS.md)). The code and the Windows results were refreshed on 2026-12-15 with the latest library versions; `results_mac` and `results_linux` are from the October 2026 BqLog 2.6.0 run. Benchmarks of other versions: [index on the `benchmark` branch](https://github.com/Tencent/BqLog/tree/benchmark).
+Cross-library logging benchmark for **BqLog 2.8.4**: the code, the runner scripts and the raw data behind [docs/BENCHMARK.md](https://github.com/Tencent/BqLog/blob/develop/docs/BENCHMARK.md) ([简体中文](https://github.com/Tencent/BqLog/blob/develop/docs/BENCHMARK_CHS.md)). The Windows and WSL2 Linux results were refreshed on 2026-12-17 with the latest library versions; `results_mac` is from the October 2026 BqLog 2.6.0 run. Benchmarks of other versions: [index on the `benchmark` branch](https://github.com/Tencent/BqLog/tree/benchmark).
 
 Third-party libraries are fetched at build time and are not part of this repository; their licenses are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
@@ -15,7 +15,7 @@ BqLog C++ is built in both its normal mode (`log.info`) and its fast mode (`BQ_L
 
 | Library | Version | Configuration |
 |---|---|---|
-| BqLog | 2.8.4 (built from the main repository's `src/` at `026d207c`) | default configuration |
+| BqLog | 2.8.4 (built from the main repository's `src/` at `46216423`) | default configuration |
 | quill | v14.1.0 | `BoundedBlocking` 64 KiB per thread; `UnboundedBlocking` in the growing group |
 | fmtlog | v2.3.0 | `FMTLOG_BLOCK=1` (its default drops entries when the queue is full) |
 | spdlog | v1.17.0 | async, 8192 slots, blocking overflow policy |
@@ -24,12 +24,12 @@ BqLog C++ is built in both its normal mode (`log.info`) and its fast mode (`BQ_L
 
 ## How to run
 
-`benchmark/cross` builds BqLog from the main repository's `src/` and `CMake_utils.txt`, so put this branch's `benchmark/` directory into a checkout of [develop](https://github.com/Tencent/BqLog/tree/develop) at commit `026d207c` first:
+`benchmark/cross` builds BqLog from the main repository's `src/` and `CMake_utils.txt`, so put this branch's `benchmark/` directory into a checkout of [develop](https://github.com/Tencent/BqLog/tree/develop) at commit `46216423` first:
 
 ```
 git clone -b develop https://github.com/Tencent/BqLog.git
 cd BqLog
-git checkout 026d207c
+git checkout 46216423
 git fetch origin benchmarks/2.6.0
 git checkout origin/benchmarks/2.6.0 -- benchmark README.md THIRD_PARTY_LICENSES.md
 ```
@@ -80,6 +80,6 @@ python3 benchmark/cross/make_tables.py benchmark/cross/run en charts   # Mermaid
 - `latency.csv`: latency on the logging thread, every round
 - `filesizes.txt`: output file sizes of the 1-thread run
 
-`benchmark/cross/results_win/`: AMD Ryzen 9 9950X (16 cores / 32 threads), 96 GB, Windows 11 Pro 24H2 (10.0.26100), MSVC 19.52 (Visual Studio 2026) Release x64, OpenJDK 25.0.2, 2026-12-15, BqLog 2.8.4 built from `develop` (`026d207c`), quill v14.1.0, fmtlog v2.3.0, spdlog v1.17.0, glog v0.7.1, Log4j2 2.26.1 + Disruptor 4.0.0. Same files as above.
+`benchmark/cross/results_win/`: AMD Ryzen 9 9950X (16 cores / 32 threads), 96 GB, Windows 11 Pro 24H2 (10.0.26100), MSVC 19.52 (Visual Studio 2026) Release x64, OpenJDK 25.0.2, 2026-12-17, BqLog 2.8.4 built from `develop` (`46216423`), quill v14.1.0, fmtlog v2.3.0, spdlog v1.17.0, glog v0.7.1, Log4j2 2.26.1 + Disruptor 4.0.0. Same files as above.
 
-`benchmark/cross/results_linux/`: latency only (`latency.csv`). AMD Ryzen 9 9950X, WSL2 with all 32 logical processors, 62 GB, Ubuntu 24.04 (Linux 6.6), clang 18.1.3 Release x64, 2026-10-07, BqLog from `develop` (c2e8259b) and quill 13.0.0. There are no Linux throughput results: on the virtual machines we tried (a cloud VM and WSL2) the disk scheduling is out of our control and the same test varied by up to 2 times between rounds. The Linux throughput test cases and `run_benchmark.sh` are here; with a physical Linux machine you can run them and compare.
+`benchmark/cross/results_linux/`: latency only (`latency.csv`). AMD Ryzen 9 9950X, WSL2 with all 32 logical processors, 62 GB, Ubuntu 24.04 (Linux 6.6), GCC 13.3.0 Release x64, 2026-12-17, BqLog from `develop` (`46216423`) and quill v14.1.0. There are no Linux throughput results: on the virtual machines we tried (a cloud VM and WSL2) the disk scheduling is out of our control and the same test varied by up to 2 times between rounds. The Linux throughput test cases and `run_benchmark.sh` are here; with a physical Linux machine you can run them and compare.
