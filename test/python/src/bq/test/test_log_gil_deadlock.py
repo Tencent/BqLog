@@ -32,8 +32,9 @@ config = ("log.thread_mode=" + mode + "\n"
           "appenders_config.Console.levels=[all]\n")
 
 callbacks = [0]
+cb = lambda *args: callbacks.__setitem__(0, callbacks[0] + 1)
 log.set_console_buffer_enable(False)
-log.register_console_callback(lambda *args: callbacks.__setitem__(0, callbacks[0] + 1))
+log.register_console_callback(cb)
 log_inst = log.create_log("gil_deadlock_log", config)
 stop = threading.Event()
 
@@ -55,6 +56,11 @@ for _ in range(300):
     log.create_log("gil_deadlock_log", config)
 for _ in range(300):
     log_inst.set_appender_enable("Console", True)
+for _ in range(100):
+    log.register_console_callback(None)
+    log.register_console_callback(cb)
+for _ in range(100):
+    log.get_log_by_name("gil_deadlock_log")
 stop.set()
 writer_thread.join()
 log.register_console_callback(None)

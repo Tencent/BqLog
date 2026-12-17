@@ -526,7 +526,10 @@ static PyObject* py_get_logs_count(PyObject* self, PyObject* args)
 {
     (void)self;
     (void)args;
-    uint32_t count = bq::api::__api_get_logs_count();
+    uint32_t count = 0;
+    Py_BEGIN_ALLOW_THREADS
+        count = bq::api::__api_get_logs_count();
+    Py_END_ALLOW_THREADS
     return PyLong_FromUnsignedLong(static_cast<unsigned long>(count));
 }
 
@@ -538,7 +541,10 @@ static PyObject* py_get_log_id_by_index(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "I", &index)) {
         return nullptr;
     }
-    uint64_t id = bq::api::__api_get_log_id_by_index(index);
+    uint64_t id = 0;
+    Py_BEGIN_ALLOW_THREADS
+        id = bq::api::__api_get_log_id_by_index(index);
+    Py_END_ALLOW_THREADS
     return PyLong_FromUnsignedLongLong(id);
 }
 
@@ -551,7 +557,11 @@ static PyObject* py_get_log_name_by_id(PyObject* self, PyObject* args)
         return nullptr;
     }
     bq::_api_string_def name_def = { nullptr, 0 };
-    if (!bq::api::__api_get_log_name_by_id(static_cast<uint64_t>(log_id_ull), &name_def)) {
+    bool ok = false;
+    Py_BEGIN_ALLOW_THREADS
+        ok = bq::api::__api_get_log_name_by_id(static_cast<uint64_t>(log_id_ull), &name_def);
+    Py_END_ALLOW_THREADS
+    if (!ok) {
         Py_RETURN_NONE;
     }
     return PyUnicode_FromString(name_def.str ? name_def.str : "");
@@ -565,7 +575,10 @@ static PyObject* py_get_log_categories_count(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "K", &log_id_ull)) {
         return nullptr;
     }
-    uint32_t count = bq::api::__api_get_log_categories_count(static_cast<uint64_t>(log_id_ull));
+    uint32_t count = 0;
+    Py_BEGIN_ALLOW_THREADS
+        count = bq::api::__api_get_log_categories_count(static_cast<uint64_t>(log_id_ull));
+    Py_END_ALLOW_THREADS
     return PyLong_FromUnsignedLong(static_cast<unsigned long>(count));
 }
 
@@ -579,7 +592,11 @@ static PyObject* py_get_log_category_name_by_index(PyObject* self, PyObject* arg
         return nullptr;
     }
     bq::_api_string_def name_def = { nullptr, 0 };
-    if (!bq::api::__api_get_log_category_name_by_index(static_cast<uint64_t>(log_id_ull), index, &name_def)) {
+    bool ok = false;
+    Py_BEGIN_ALLOW_THREADS
+        ok = bq::api::__api_get_log_category_name_by_index(static_cast<uint64_t>(log_id_ull), index, &name_def);
+    Py_END_ALLOW_THREADS
+    if (!ok) {
         Py_RETURN_NONE;
     }
     return PyUnicode_FromString(name_def.str ? name_def.str : "");
@@ -593,8 +610,11 @@ static PyObject* py_get_log_merged_log_level_bitmap_by_log_id(PyObject* self, Py
     if (!PyArg_ParseTuple(args, "K", &log_id_ull)) {
         return nullptr;
     }
-    const uint32_t* bitmap = bq::api::__api_get_log_merged_log_level_bitmap_by_log_id(
-        static_cast<uint64_t>(log_id_ull));
+    const uint32_t* bitmap = nullptr;
+    Py_BEGIN_ALLOW_THREADS
+        bitmap = bq::api::__api_get_log_merged_log_level_bitmap_by_log_id(
+            static_cast<uint64_t>(log_id_ull));
+    Py_END_ALLOW_THREADS
     if (!bitmap) {
         return PyLong_FromUnsignedLong(0UL);
     }
@@ -610,8 +630,11 @@ static PyObject* py_get_log_category_masks_array_by_log_id(PyObject* self, PyObj
     if (!PyArg_ParseTuple(args, "KI", &log_id_ull, &category_count)) {
         return nullptr;
     }
-    const uint8_t* masks = bq::api::__api_get_log_category_masks_array_by_log_id(
-        static_cast<uint64_t>(log_id_ull));
+    const uint8_t* masks = nullptr;
+    Py_BEGIN_ALLOW_THREADS
+        masks = bq::api::__api_get_log_category_masks_array_by_log_id(
+            static_cast<uint64_t>(log_id_ull));
+    Py_END_ALLOW_THREADS
     PyObject* list = PyList_New(static_cast<Py_ssize_t>(category_count));
     if (!list)
         return nullptr;
@@ -630,8 +653,11 @@ static PyObject* py_get_log_print_stack_level_bitmap_by_log_id(PyObject* self, P
     if (!PyArg_ParseTuple(args, "K", &log_id_ull)) {
         return nullptr;
     }
-    const uint32_t* bitmap = bq::api::__api_get_log_print_stack_level_bitmap_by_log_id(
-        static_cast<uint64_t>(log_id_ull));
+    const uint32_t* bitmap = nullptr;
+    Py_BEGIN_ALLOW_THREADS
+        bitmap = bq::api::__api_get_log_print_stack_level_bitmap_by_log_id(
+            static_cast<uint64_t>(log_id_ull));
+    Py_END_ALLOW_THREADS
     if (!bitmap) {
         return PyLong_FromUnsignedLong(0UL);
     }
@@ -647,7 +673,9 @@ static PyObject* py_log_device_console(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "is", &level, &content)) {
         return nullptr;
     }
-    bq::api::__api_log_device_console(static_cast<bq::log_level>(level), content);
+    Py_BEGIN_ALLOW_THREADS
+        bq::api::__api_log_device_console(static_cast<bq::log_level>(level), content);
+    Py_END_ALLOW_THREADS
     Py_RETURN_NONE;
 }
 
@@ -768,19 +796,24 @@ static PyObject* py_register_console_callback(PyObject* self, PyObject* args)
         return nullptr;
     }
     if (callback == Py_None) {
-        if (py_console_callback) {
-            bq::api::__api_unregister_console_callbacks(on_console_callback);
-            Py_DECREF(py_console_callback);
+        PyObject* old_cb = py_console_callback;
+        if (old_cb) {
             py_console_callback = nullptr;
+            Py_BEGIN_ALLOW_THREADS
+                bq::api::__api_unregister_console_callbacks(on_console_callback);
+            Py_END_ALLOW_THREADS
+            Py_DECREF(old_cb);
         }
     } else if (PyCallable_Check(callback)) {
-        if (py_console_callback) {
-            bq::api::__api_unregister_console_callbacks(on_console_callback);
-            Py_DECREF(py_console_callback);
-        }
+        PyObject* old_cb = py_console_callback;
+        Py_INCREF(callback);
         py_console_callback = callback;
-        Py_INCREF(py_console_callback);
-        bq::api::__api_register_console_callbacks(on_console_callback);
+        if (!old_cb) {
+            Py_BEGIN_ALLOW_THREADS
+                bq::api::__api_register_console_callbacks(on_console_callback);
+            Py_END_ALLOW_THREADS
+        }
+        Py_XDECREF(old_cb);
     } else {
         PyErr_SetString(PyExc_TypeError, "callback must be callable or None");
         return nullptr;
@@ -793,10 +826,13 @@ static PyObject* py_unregister_console_callback(PyObject* self, PyObject* args)
 {
     (void)self;
     (void)args;
-    if (py_console_callback) {
-        bq::api::__api_unregister_console_callbacks(on_console_callback);
-        Py_DECREF(py_console_callback);
+    PyObject* old_cb = py_console_callback;
+    if (old_cb) {
         py_console_callback = nullptr;
+        Py_BEGIN_ALLOW_THREADS
+            bq::api::__api_unregister_console_callbacks(on_console_callback);
+        Py_END_ALLOW_THREADS
+        Py_DECREF(old_cb);
     }
     Py_RETURN_NONE;
 }
@@ -933,12 +969,17 @@ static PyObject* py_uninit(PyObject* self, PyObject* args)
     (void)self;
     (void)args;
     // Unregister console callback first (blocks until in-flight callbacks drain)
-    if (py_console_callback) {
-        bq::api::__api_unregister_console_callbacks(on_console_callback);
-        Py_DECREF(py_console_callback);
+    PyObject* old_cb = py_console_callback;
+    if (old_cb) {
         py_console_callback = nullptr;
+        Py_BEGIN_ALLOW_THREADS
+            bq::api::__api_unregister_console_callbacks(on_console_callback);
+        Py_END_ALLOW_THREADS
+        Py_DECREF(old_cb);
     }
-    bq::api::__api_force_flush(0);
+    Py_BEGIN_ALLOW_THREADS
+        bq::api::__api_force_flush(0);
+    Py_END_ALLOW_THREADS
     Py_RETURN_NONE;
 }
 
