@@ -352,7 +352,10 @@ static PyObject* py_create_log(PyObject* self, PyObject* args)
         }
     }
 
-    uint64_t log_id = bq::api::__api_create_log(log_name, config, categories_count, category_names);
+    uint64_t log_id = 0;
+    Py_BEGIN_ALLOW_THREADS
+        log_id = bq::api::__api_create_log(log_name, config, categories_count, category_names);
+    Py_END_ALLOW_THREADS
 
     // Release temporary utf8 bytes objects
     if (utf8_objs) {
@@ -377,7 +380,10 @@ static PyObject* py_log_reset_config(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "ss", &log_name, &config)) {
         return nullptr;
     }
-    bool result = bq::api::__api_log_reset_config(log_name, config);
+    bool result = false;
+    Py_BEGIN_ALLOW_THREADS
+        result = bq::api::__api_log_reset_config(log_name, config);
+    Py_END_ALLOW_THREADS
     return PyBool_FromLong(result ? 1L : 0L);
 }
 
@@ -509,7 +515,9 @@ static PyObject* py_set_appender_enable(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "Ksi", &log_id_ull, &appender_name, &enable)) {
         return nullptr;
     }
-    bq::api::__api_set_appender_enable(static_cast<uint64_t>(log_id_ull), appender_name, enable != 0);
+    Py_BEGIN_ALLOW_THREADS
+        bq::api::__api_set_appender_enable(static_cast<uint64_t>(log_id_ull), appender_name, enable != 0);
+    Py_END_ALLOW_THREADS
     Py_RETURN_NONE;
 }
 

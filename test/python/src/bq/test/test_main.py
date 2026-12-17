@@ -35,6 +35,7 @@ from bq.test.test_log_1 import test_log_1
 from bq.test.test_log_2 import test_log_2
 from bq.test.test_log_category import test_log_category
 from bq.test.test_log_embedded_nul import test_log_embedded_nul
+from bq.test.test_log_gil_deadlock import test_log_gil_deadlock
 
 
 def main():
@@ -53,6 +54,7 @@ def main():
         test_manager.add_test(test_log_2("Test Log MultiThread"))
         test_manager.add_test(test_log_category("Test Log Category"))
         test_manager.add_test(test_log_embedded_nul("Test Log Embedded NUL"))
+        test_manager.add_test(test_log_gil_deadlock("Test Log GIL Deadlock"))
         success = test_manager.test()
 
         if success:
