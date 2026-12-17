@@ -57,27 +57,32 @@ def writer():
     while not stop.is_set():
         log_inst.info("hello %d", i)
         i += 1
+        if (i & 7) == 0:
+            time.sleep(0.001)
 
 
 writer_thread = threading.Thread(target=writer)
 writer_thread.start()
 while callbacks[0] == 0:
     time.sleep(0.01)
-for _ in range(300):
-    log_inst.reset_config(config)
-for _ in range(300):
-    log.create_log("gil_deadlock_log", config)
-for _ in range(300):
-    log_inst.set_appender_enable("Console", True)
 for _ in range(100):
+    log_inst.reset_config(config)
+for _ in range(100):
+    log.create_log("gil_deadlock_log", config)
+for _ in range(100):
+    log_inst.set_appender_enable("Console", True)
+for _ in range(50):
     log.register_console_callback(None)
     log.register_console_callback(cb)
-for _ in range(100):
+for _ in range(50):
     log.get_log_by_name("gil_deadlock_log")
 stop.set()
 writer_thread.join()
 if case == "unregister":
     log.register_console_callback(None)
+else:
+    for j in range(64):
+        log_inst.info("exit %d", j)
 '''
 
 

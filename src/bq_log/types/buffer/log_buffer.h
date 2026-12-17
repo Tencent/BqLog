@@ -234,9 +234,6 @@ namespace bq {
 
         bq_forceinline log_buffer_read_handle read_chunk();
 
-        template <typename CAN_REFILL>
-        bq_forceinline bool try_read_chunk(log_buffer_read_handle& out, const CAN_REFILL& can_refill);
-
         bq_forceinline void return_read_chunk(const log_buffer_read_handle& handle);
 
 #if defined(BQ_JAVA)
@@ -442,14 +439,6 @@ namespace bq {
 
     bq_forceinline log_buffer_read_handle log_buffer::read_chunk()
     {
-        log_buffer_read_handle result;
-        try_read_chunk(result, [] { return true; });
-        return result;
-    }
-
-    template <typename CAN_REFILL>
-    bq_forceinline bool log_buffer::try_read_chunk(log_buffer_read_handle& out, const CAN_REFILL& can_refill)
-    {
 #if defined(BQ_LOG_BUFFER_DEBUG)
         debug_check_read_thread();
 #endif
@@ -457,16 +446,11 @@ namespace bq {
         BQ_LIKELY_IF(hp_handle.result == enum_buffer_result_code::success)
         {
             if (hp_handle.has_next()) {
-                out = hp_handle.next();
-                return true;
+                return hp_handle.next();
             }
             hp_handle.result = enum_buffer_result_code::err_empty_log_buffer;
         }
-        if (!can_refill()) {
-            return false;
-        }
-        out = read_chunk_full_impl();
-        return true;
+        return read_chunk_full_impl();
     }
 
     bq_forceinline void log_buffer::return_read_chunk(const log_buffer_read_handle& handle)

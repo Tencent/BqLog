@@ -579,15 +579,8 @@ namespace bq {
         constexpr uint64_t flush_io_min_interval_ms = 100;
         uint64_t current_epoch_ms = 0;
         bool did_work = false;
-        const auto& manager = log_manager::instance();
-        const auto can_refill = [&manager, is_force_flush] {
-            return is_force_flush || !manager.has_waiting_writer();
-        };
         while (true) {
-            log_buffer_read_handle read_chunk;
-            if (!buffer_->try_read_chunk(read_chunk, can_refill)) {
-                return true;
-            }
+            auto read_chunk = buffer_->read_chunk();
             scoped_log_buffer_handle<log_buffer> scoped_read_chunk(*buffer_, read_chunk);
             if (read_chunk.result == enum_buffer_result_code::success) {
                 did_work = true;

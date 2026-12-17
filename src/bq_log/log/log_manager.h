@@ -94,34 +94,11 @@ namespace bq {
         void try_restart_worker(log_worker* worker_ptr);
 
     private:
-        friend class log_imp;
-
-        bool has_waiting_writer() const { return waiting_writers_.load_relaxed() != 0; }
-
-        class scoped_logs_write_lock {
-            log_manager& manager_;
-
-        public:
-            explicit scoped_logs_write_lock(log_manager& manager)
-                : manager_(manager)
-            {
-                manager_.waiting_writers_.fetch_add_relaxed(1);
-                manager_.logs_lock_.write_lock();
-                manager_.waiting_writers_.fetch_sub_relaxed(1);
-            }
-
-            ~scoped_logs_write_lock() { manager_.logs_lock_.write_unlock(); }
-            scoped_logs_write_lock(const scoped_logs_write_lock&) = delete;
-            scoped_logs_write_lock& operator=(const scoped_logs_write_lock&) = delete;
-        };
-
-    private:
         bq::platform::atomic<phase> phase_;
         bq::array_inline<bq::unique_ptr<log_imp>> log_imp_list_;
         bq::log_worker public_worker_;
         bq::layout public_layout_;
         bq::platform::spin_lock_rw_crazy logs_lock_;
-        bq::platform::atomic<int32_t> waiting_writers_ = 0;
         bq::platform::spin_lock uninit_lock_;
         bq::platform::atomic<int32_t> automatic_log_name_seq_;
     };
