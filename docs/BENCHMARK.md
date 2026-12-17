@@ -8,7 +8,7 @@ Logging is not the core of an application. A logger must not buy fast calls with
 
 ## Summary
 
-- **Throughput**: on Windows (BqLog 2.8.4, quill 14.1.0, refreshed 2026-12-15) BqLog's compressed format has the shortest total time and the lowest CPU time at every thread count, 3.9 to 4.9 times faster than the best of the others; its text format is 1% to 8% faster than quill with 4 parameters and 1.4 to 1.6 times faster with no parameter. On macOS (October 2026 results with BqLog 2.6.0 and quill 13.0.0) the compressed format is 4 to 12 times and the text format 1.5 to 4.6 times faster than the best of the others.
+- **Throughput**: on Windows (BqLog 2.8.4, quill 14.1.0, refreshed 2026-12-17) BqLog's compressed format has the shortest total time and the lowest CPU time at every thread count, 4.0 to 4.8 times faster than the best of the others; its text format is 4% to 10% faster than quill with 4 parameters and 1.5 to 1.8 times faster with no parameter. On macOS (October 2026 results with BqLog 2.6.0 and quill 13.0.0) the compressed format is 4 to 12 times and the text format 1.5 to 4.6 times faster than the best of the others.
 - **Latency on the logging thread**: BqLog, quill and fmtlog are in the same tier; spdlog is about 35 times slower.
 - **Memory**: with fixed size buffers BqLog's peak memory is in the lowest tier (14.6 to 15.5 MB on Windows) and barely grows with more threads; with growing buffers it is 52% to 80% of quill's.
 - **File size**: the compressed format is about 1/6 the size of text.
@@ -21,10 +21,10 @@ BqLog's C++ numbers all use fast mode (the `BQ_LOG_FAST_INFO` family of macros);
 |---|---|---|---|
 | Machine | MacBook Pro, Apple M4 Pro (10 performance + 4 efficiency cores), 48 GB | Desktop PC, AMD Ryzen 9 9950X (16 cores / 32 threads), 96 GB | the same desktop PC, WSL2 with all 32 logical processors, 62 GB |
 | OS | macOS 15.6.1 | Windows 11 Pro 24H2 (10.0.26100) | Ubuntu 24.04 (Linux 6.6, WSL2) |
-| Compiler | Apple clang 17, Release, arm64 | MSVC 19.52 (Visual Studio 2026), Release, x64 | clang 18.1.3, Release, x64 |
-| Date | 2026-10-05 | 2026-12-15 | 2026-10-07 |
+| Compiler | Apple clang 17, Release, arm64 | MSVC 19.52 (Visual Studio 2026), Release, x64 | GCC 13.3.0, Release, x64 |
+| Date | 2026-10-05 | 2026-12-17 | 2026-12-17 |
 
-Libraries (Windows, 2026-12-15): BqLog 2.8.4, quill 14.1.0, fmtlog 2.3.0, spdlog 1.17.0, glog 0.7.1, Log4j2 2.26.1 + Disruptor 4.0.0. The macOS and Linux results below are from the October 2026 measurement with BqLog 2.6.0, quill 13.0.0, fmtlog 2.3.0, spdlog 1.17.0, glog 0.7.1, Log4j2 2.26.0 + Disruptor 4.0.0.
+Libraries (Windows & Linux, 2026-12-17): BqLog 2.8.4 (`develop`), quill 14.1.0, fmtlog 2.3.0, spdlog 1.17.0, glog 0.7.1, Log4j2 2.26.1 + Disruptor 4.0.0. The macOS results below are from the October 2026 measurement with BqLog 2.6.0, quill 13.0.0, fmtlog 2.3.0, spdlog 1.17.0, glog 0.7.1, Log4j2 2.26.0 + Disruptor 4.0.0.
 
 ## 2. Throughput
 
@@ -256,7 +256,7 @@ xychart-beta
     title "Total time, fixed size buffers, 10 threads, 4 parameters"
     x-axis ["BqLog compressed", "BqLog text", "quill", "fmtlog", "Log4j2"]
     y-axis "ms" 0 --> 20000
-    bar [506, 2281, 2435, 10112, 8330]
+    bar [544, 2394, 2632, 10112, 8330]
 ```
 
 ```mermaid
@@ -273,7 +273,7 @@ xychart-beta
     title "Total time, growing buffers, 10 threads, 4 parameters"
     x-axis ["BqLog compressed", "BqLog text", "quill"]
     y-axis "ms" 0 --> 5000
-    bar [543, 2255, 2381]
+    bar [563, 2316, 2393]
 ```
 
 ```mermaid
@@ -290,7 +290,7 @@ xychart-beta
     title "CPU time, fixed size buffers, 10 threads, 4 parameters"
     x-axis ["BqLog compressed", "BqLog text", "quill", "fmtlog", "Log4j2"]
     y-axis "ms" 0 --> 200000
-    bar [4937, 22265, 26750, 108343, 27000]
+    bar [5000, 23765, 28687, 108343, 27000]
 ```
 
 ```mermaid
@@ -307,7 +307,7 @@ xychart-beta
     title "CPU time, growing buffers, 10 threads, 4 parameters"
     x-axis ["BqLog compressed", "BqLog text", "quill"]
     y-axis "ms" 0 --> 10000
-    bar [2046, 5656, 2671]
+    bar [2218, 5765, 2687]
 ```
 
 ```mermaid
@@ -324,7 +324,7 @@ xychart-beta
     title "Peak memory, fixed size buffers, 10 threads, 4 parameters"
     x-axis ["BqLog compressed", "BqLog text", "quill", "fmtlog"]
     y-axis "MB" 0 --> 50
-    bar [15.5, 15.5, 18.8, 23.1]
+    bar [13.7, 13.7, 17.3, 23.1]
 ```
 
 ```mermaid
@@ -341,80 +341,80 @@ xychart-beta
     title "Peak memory, growing buffers, 10 threads, 4 parameters"
     x-axis ["BqLog compressed", "BqLog text", "quill"]
     y-axis "MB" 0 --> 2000
-    bar [637, 751, 941]
+    bar [641, 751, 939]
 ```
 
 #### Total time, 4 parameters (ms, lower is better)
 
 | | 1 Thread | 2 Threads | 4 Threads | 6 Threads | 8 Threads | 10 Threads |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog, compressed | 63 | 109 | 202 | 287 | 391 | 506 |
-| BqLog, text | 226 | 438 | 857 | 1375 | 1820 | 2281 |
-| quill | 245 | 451 | 917 | 1387 | 1904 | 2435 |
+| BqLog, compressed | 62 | 105 | 195 | 302 | 417 | 544 |
+| BqLog, text | 222 | 443 | 890 | 1354 | 1886 | 2394 |
+| quill | 247 | 463 | 932 | 1393 | 1960 | 2632 |
 | fmtlog | 769 | 1499 | 3068 | 5034 | 7691 | 10112 |
 | spdlog (async) | 659 | 2003 | 11644 | 27661 | - | - |
 | glog (synchronous) | 4670 | 9883 | 24706 | 39743 | - | - |
 | Log4j2 (Java) | 548 | 935 | 1741 | 2421 | 5257 | 8330 |
-| BqLog, compressed, expand | 66 | 112 | 217 | 320 | 422 | 543 |
-| BqLog, text, expand | 226 | 441 | 875 | 1334 | 1785 | 2255 |
-| quill, default queue (grows) | 250 | 484 | 936 | 1436 | 1898 | 2381 |
+| BqLog, compressed, expand | 62 | 104 | 208 | 331 | 446 | 563 |
+| BqLog, text, expand | 224 | 440 | 905 | 1340 | 1805 | 2316 |
+| quill, default queue (grows) | 247 | 477 | 927 | 1420 | 1877 | 2393 |
 
 #### CPU time, 4 parameters (ms, all threads, lower is better)
 
 | | 1 Thread | 2 Threads | 4 Threads | 6 Threads | 8 Threads | 10 Threads |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog, compressed | 109 | 296 | 968 | 1765 | 3078 | 4937 |
-| BqLog, text | 453 | 1140 | 4171 | 9156 | 15453 | 22265 |
-| quill | 437 | 1312 | 4515 | 9609 | 17000 | 26750 |
+| BqLog, compressed | 140 | 281 | 859 | 1875 | 3390 | 5000 |
+| BqLog, text | 453 | 1281 | 4406 | 8703 | 15062 | 23765 |
+| quill | 468 | 1359 | 4593 | 9703 | 17375 | 28687 |
 | fmtlog | 1218 | 3968 | 14312 | 33625 | 66953 | 108343 |
 | spdlog (async) | 1187 | 4484 | 37000 | 87531 | - | - |
 | glog (synchronous) | 4546 | 18578 | 88703 | 211984 | - | - |
 | Log4j2 (Java) | 3187 | 4468 | 9046 | 12109 | 16953 | 27000 |
-| BqLog, compressed, expand | 156 | 265 | 656 | 1031 | 1500 | 2046 |
-| BqLog, text, expand | 453 | 953 | 1890 | 3000 | 4250 | 5656 |
-| quill, default queue (grows) | 250 | 531 | 984 | 1593 | 2093 | 2671 |
+| BqLog, compressed, expand | 125 | 265 | 562 | 968 | 1546 | 2218 |
+| BqLog, text, expand | 484 | 921 | 2015 | 3015 | 4359 | 5765 |
+| quill, default queue (grows) | 250 | 484 | 1046 | 1500 | 2093 | 2687 |
 
 #### Peak memory, 4 parameters (MB)
 
 | | 1 Thread | 2 Threads | 4 Threads | 6 Threads | 8 Threads | 10 Threads |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog, compressed | 14.6 | 14.8 | 15.0 | 15.1 | 15.3 | 15.5 |
-| BqLog, text | 14.6 | 14.7 | 14.9 | 15.1 | 15.3 | 15.5 |
-| quill | 15.5 | 15.1 | 15.7 | 16.6 | 17.8 | 18.8 |
+| BqLog, compressed | 12.9 | 13.0 | 13.2 | 13.3 | 13.5 | 13.7 |
+| BqLog, text | 12.9 | 13.0 | 13.2 | 13.3 | 13.5 | 13.7 |
+| quill | 13.7 | 13.2 | 14.0 | 15.0 | 16.2 | 17.3 |
 | fmtlog | 13.9 | 14.9 | 17.0 | 19.0 | 21.1 | 23.1 |
 | spdlog (async) | 16.6 | 16.2 | 16.2 | 16.2 | - | - |
 | glog (synchronous) | 14.3 | 13.7 | 13.9 | 14.1 | - | - |
-| BqLog, compressed, expand | 55.3 | 121.8 | 258.7 | 394.0 | 517.0 | 636.5 |
-| BqLog, text, expand | 80.4 | 153.7 | 305.8 | 458.0 | 602.9 | 751.3 |
-| quill, default queue (grows) | 106.7 | 199.1 | 384.7 | 570.4 | 755.6 | 941.3 |
+| BqLog, compressed, expand | 51.8 | 111.4 | 247.4 | 384.4 | 518.0 | 641.2 |
+| BqLog, text, expand | 77.3 | 153.0 | 305.0 | 456.3 | 605.9 | 751.0 |
+| quill, default queue (grows) | 104.4 | 197.8 | 382.7 | 568.3 | 753.9 | 939.4 |
 
 #### Total time, no parameter (ms, lower is better)
 
 | | 1 Thread | 2 Threads | 4 Threads | 6 Threads | 8 Threads | 10 Threads |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog, compressed | 32 | 65 | 139 | 199 | 273 | 350 |
-| BqLog, text | 85 | 172 | 346 | 591 | 722 | 1015 |
-| quill | 134 | 260 | 535 | 812 | 1120 | 1448 |
+| BqLog, compressed | 33 | 67 | 135 | 209 | 279 | 368 |
+| BqLog, text | 86 | 174 | 357 | 535 | 747 | 1109 |
+| quill | 135 | 269 | 537 | 816 | 1235 | 1968 |
 | fmtlog | 559 | 1050 | 1997 | 3147 | 5473 | 7025 |
 | spdlog (async) | 538 | 2243 | 14887 | 28955 | - | - |
 | glog (synchronous) | 3348 | 7214 | 17639 | 29433 | - | - |
-| BqLog, compressed, expand | 32 | 68 | 140 | 212 | 293 | 381 |
-| BqLog, text, expand | 87 | 179 | 363 | 557 | 749 | 1001 |
-| quill, default queue (grows) | 140 | 275 | 542 | 847 | 1113 | 1456 |
+| BqLog, compressed, expand | 33 | 70 | 141 | 221 | 301 | 387 |
+| BqLog, text, expand | 87 | 177 | 363 | 561 | 775 | 1112 |
+| quill, default queue (grows) | 133 | 272 | 542 | 824 | 1157 | 2032 |
 
 #### CPU time, no parameter (ms, all threads, lower is better)
 
 | | 1 Thread | 2 Threads | 4 Threads | 6 Threads | 8 Threads | 10 Threads |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog, compressed | 62 | 156 | 562 | 1250 | 2218 | 3609 |
-| BqLog, text | 187 | 437 | 1531 | 3296 | 5828 | 9593 |
-| quill | 265 | 750 | 2593 | 5593 | 10015 | 15828 |
+| BqLog, compressed | 62 | 203 | 562 | 1265 | 2281 | 3781 |
+| BqLog, text | 156 | 437 | 1421 | 3234 | 6078 | 11046 |
+| quill | 265 | 765 | 2609 | 5578 | 10921 | 21437 |
 | fmtlog | 828 | 2640 | 8984 | 20453 | 46703 | 73875 |
 | spdlog (async) | 906 | 4406 | 47484 | 90609 | - | - |
 | glog (synchronous) | 3328 | 13500 | 63140 | 156875 | - | - |
-| BqLog, compressed, expand | 62 | 156 | 328 | 500 | 671 | 890 |
-| BqLog, text, expand | 156 | 359 | 765 | 1203 | 1609 | 2125 |
-| quill, default queue (grows) | 156 | 296 | 609 | 953 | 1218 | 1671 |
+| BqLog, compressed, expand | 62 | 156 | 328 | 515 | 734 | 921 |
+| BqLog, text, expand | 156 | 359 | 796 | 1187 | 1656 | 2390 |
+| quill, default queue (grows) | 156 | 296 | 609 | 921 | 1406 | 2265 |
 
 #### Output file size (1 thread, 2,000,000 entries of each line)
 
@@ -426,12 +426,12 @@ xychart-beta
 | quill | text | 255 MB | 64 |
 | fmtlog | text | 283 MB | 71 |
 | spdlog (async) | text | 297 MB | 74 |
-| glog | text | 329 MB | 82 |
+| glog | text | 3289 MB | 822 |
 
 #### Conclusions
 
-- **Fixed size buffers (the default)**: at every thread count BqLog compressed has the lowest total time and CPU time of all libraries, 3.9 to 4.9 times faster than the best other library (quill) with 1/4.0 to 1/5.5 of its CPU time; BqLog text is 1% to 8% faster than quill with 4 parameters and 1.4 to 1.6 times faster with no parameter. BqLog's peak memory stays within 15.5 MB.
-- **Growing buffers**: against quill's default queue, BqLog compressed is 3.8 to 4.5 times faster with 23% to 50% less CPU time and 52% to 69% of the peak memory; BqLog text is 5% to 10% faster in time, uses about twice the CPU time and 75% to 80% of the memory.
+- **Fixed size buffers (the default)**: at every thread count BqLog compressed has the lowest total time and CPU time of all libraries, 4.0 to 4.8 times faster than the best other library (quill) with 1/3.6 to 1/5.7 of its CPU time; BqLog text is 4% to 10% faster than quill with 4 parameters and 1.5 to 1.8 times faster with no parameter. BqLog's peak memory stays within 15.5 MB.
+- **Growing buffers**: against quill's default queue, BqLog compressed is 4.0 to 4.5 times faster with 28% to 52% less CPU time and 50% to 70% of the peak memory; BqLog text is 2% to 9% faster in time and uses 75% to 80% of the memory.
 - The compressed format is about 1/6 the size of text.
 
 ### Linux
@@ -506,35 +506,35 @@ config:
       plotColorPalette: "#2a78d6"
 ---
 xychart-beta
-    title "Mean latency on the logging thread, 1 logging thread (spdlog: 356 ns, see the table)"
+    title "Mean latency on the logging thread, 1 logging thread (spdlog: 395 ns, see the table)"
     x-axis ["BqLog", "quill", "fmtlog"]
     y-axis "ns" 0 --> 20
-    bar [10.0, 9.5, 10.7]
+    bar [11.3, 11.4, 12.5]
 ```
 
 #### 1 logging thread
 
 | | p50 (ns) | p99 (ns) | p99.9 (ns) | mean (ns) | consumer CPU | peak memory (MB) |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog | 8 | 31 | 74 | 10.0 | 0.4% | 13.9 |
-| quill | 8 | 25 | 48 | 9.5 | 0.3% | 13.7 |
-| fmtlog | 8 | 33 | 66 | 10.7 | 0.6% | 13.9 |
-| spdlog (async) | 348 | 726 | 1201 | 356.4 | 1.0% | 16.1 |
+| BqLog | 9 | 29 | 72 | 11.3 | 0.3% | 12.2 |
+| quill | 9 | 31 | 60 | 11.4 | 0.3% | 11.9 |
+| fmtlog | 11 | 40 | 84 | 12.5 | 1.6% | 12.1 |
+| spdlog (async) | 373 | 803 | 1285 | 395.4 | 1.2% | 14.4 |
 
 #### 4 logging threads
 
 | | p50 (ns) | p99 (ns) | p99.9 (ns) | mean (ns) | consumer CPU | peak memory (MB) |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog | 9 | 30 | 72 | 10.7 | 0.3% | 14.3 |
-| quill | 9 | 24 | 42 | 10.7 | 1.3% | 14.5 |
-| fmtlog | 9 | 29 | 53 | 11.0 | 2.2% | 17.1 |
-| spdlog (async) | 384 | 827 | 1203 | 402.3 | 2.8% | 16.3 |
+| BqLog | 9 | 38 | 60 | 11.4 | 0.7% | 12.6 |
+| quill | 9 | 35 | 69 | 11.7 | 0.9% | 12.7 |
+| fmtlog | 10 | 48 | 85 | 12.9 | 2.5% | 15.3 |
+| spdlog (async) | 405 | 980 | 1802 | 431.9 | 3.7% | 14.6 |
 
 #### Conclusions
 
-- BqLog, quill and fmtlog are in the same tier, with means of 9.5 to 11.0 ns; spdlog is about 35 times slower.
-- With 1 logging thread BqLog's p50 is 8 ns, p99 31 ns and p99.9 74 ns; with 4 threads 9 / 30 / 72 ns.
-- Every library's consumer CPU stays within 3%.
+- BqLog, quill and fmtlog are in the same tier, with means of 11.3 to 12.9 ns; spdlog is about 35 times slower.
+- BqLog has the lowest mean at both 1 and 4 logging threads (11.3 ns and 11.4 ns vs quill's 11.4 ns and 11.7 ns); at 1 thread BqLog's p50 / p99 / p99.9 are 9 / 29 / 72 ns (quill 9 / 31 / 60 ns), and at 4 threads 9 / 38 / 60 ns (quill 9 / 35 / 69 ns).
+- Every library's consumer CPU stays within 4%.
 
 ### Linux (AMD Ryzen 9 9950X, WSL2)
 
@@ -549,34 +549,35 @@ config:
       plotColorPalette: "#2a78d6"
 ---
 xychart-beta
-    title "Mean latency on the logging thread, 1 logging thread (spdlog: 1051 ns, see the table)"
+    title "Mean latency on the logging thread, 1 logging thread (spdlog: 981 ns, see the table)"
     x-axis ["BqLog", "quill", "fmtlog"]
     y-axis "ns" 0 --> 20
-    bar [11.2, 11.5, 12.9]
+    bar [11.4, 9.7, 10.3]
 ```
 
 #### 1 logging thread
 
 | | p50 (ns) | p99 (ns) | p99.9 (ns) | mean (ns) | consumer CPU | peak memory (MB) |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog | 9 | 33 | 66 | 11.2 | 1.5% | 4.2 |
-| quill | 9 | 34 | 63 | 11.5 | 1.4% | 4.2 |
-| fmtlog | 11 | 41 | 83 | 12.9 | 1.2% | 4.5 |
-| spdlog (async) | 990 | 2476 | 5634 | 1051.4 | 0.9% | 6.8 |
+| BqLog | 10 | 21 | 56 | 11.4 | 1.5% | 4.5 |
+| quill | 9 | 22 | 51 | 9.7 | 1.3% | 4.2 |
+| fmtlog | 9 | 22 | 47 | 10.3 | 1.3% | 4.5 |
+| spdlog (async) | 939 | 1528 | 3272 | 981.5 | 0.9% | 7.0 |
 
 #### 4 logging threads
 
 | | p50 (ns) | p99 (ns) | p99.9 (ns) | mean (ns) | consumer CPU | peak memory (MB) |
 |---|---:|---:|---:|---:|---:|---:|
-| BqLog | 10 | 32 | 51 | 11.5 | 2.0% | 4.2 |
-| quill | 11 | 35 | 64 | 12.6 | 2.0% | 4.8 |
-| fmtlog | 11 | 44 | 71 | 13.6 | 1.8% | 7.5 |
-| spdlog (async) | 1030 | 2420 | 6375 | 1069.6 | 3.0% | 6.8 |
+| BqLog | 10 | 32 | 59 | 12.1 | 2.2% | 4.2 |
+| quill | 9 | 26 | 54 | 10.7 | 1.9% | 4.8 |
+| fmtlog | 10 | 25 | 54 | 11.3 | 2.0% | 7.5 |
+| spdlog (async) | 959 | 1713 | 6292 | 983.6 | 2.9% | 7.0 |
 
 #### Conclusions
 
-- BqLog, quill and fmtlog are in the same tier, with means of 11 to 14 ns; BqLog has the lowest p50, p99 and mean with 4 threads.
-- spdlog is about two orders of magnitude slower.
+- BqLog, quill and fmtlog are in the same tier, with means of 9.7 to 12.1 ns; spdlog is nearly two orders of magnitude slower.
+- At 1 logging thread BqLog's p50 / p99 / p99.9 / mean are 10 / 21 / 56 / 11.4 ns; at 4 threads 10 / 32 / 59 / 12.1 ns.
+- Every library's consumer CPU stays within 3%.
 
 ## 4. Fast mode and normal mode
 
@@ -604,7 +605,7 @@ It makes little difference to overall throughput: a logging system is bottleneck
 
 ## 6. Source code
 
-The complete project for these results (Windows refreshed 2026-12-15 with BqLog 2.8.4) is at [`benchmarks/2.6.0`](https://github.com/Tencent/BqLog/tree/benchmarks/2.6.0/benchmark/cross): CMake + FetchContent, one executable per library, the runner scripts, the raw data, and `make_tables.py`, which produces these tables and charts. Benchmarks of other versions: see the [index on the `benchmark` branch](https://github.com/Tencent/BqLog/tree/benchmark).
+The complete project for these results (Windows & Linux refreshed 2026-12-17 with BqLog 2.8.4) is at [`benchmarks/2.6.0`](https://github.com/Tencent/BqLog/tree/benchmarks/2.6.0/benchmark/cross): CMake + FetchContent, one executable per library, the runner scripts, the raw data, and `make_tables.py`, which produces these tables and charts. Benchmarks of other versions: see the [index on the `benchmark` branch](https://github.com/Tencent/BqLog/tree/benchmark).
 
 - throughput: `bench_<lib>.cpp`, `run_benchmark.sh` (`bench_bqlog <threads> <block|expand> [config]`, `bench_quill <threads> <block|expand>`)
 - latency on the logging thread: `bench_latency.cpp` (one source, built once per library), `run_latency.sh`
