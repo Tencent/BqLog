@@ -27,10 +27,8 @@ namespace bq {
             struct offset_sync {
                 int64_t offset_ns_ = 0;
                 bool fail_ = false;
-                mutable uint32_t calls_ = 0;
                 bool operator()(uint64_t& out_epoch_ns) const
                 {
-                    ++calls_;
                     if (fail_ || !bq::platform::fast_clock_sync_epoch_ns(out_epoch_ns)) {
                         return false;
                     }
@@ -53,36 +51,6 @@ namespace bq {
                 cache.next_ms_counter_ = 0;
                 cache.anchor_.lease_end_counter_ = 0;
                 bq::platform::fast_clock_expire_anchor();
-            }
-
-            // A background worker thread (e.g. BqLogW_Pub) can refresh the shared anchor with the real
-            // system clock between force_resync and fast_clock_read_epoch_ms; retry until this thread's
-            // custom sync functor is the one that anchored the shared clock, and return the bracketing
-            // wall-clock bounds around that read so VM preemption cannot cause a false mismatch.
-            static bool resync_with(bq::platform::fast_clock_thread_cache& cache, const offset_sync& sync,
-                uint64_t& out_ms, uint64_t& out_wall_before, uint64_t& out_wall_after)
-            {
-                for (uint32_t attempt = 0; attempt < 8; ++attempt) {
-                    const uint32_t before_calls = sync.calls_;
-                    out_wall_before = precise_epoch_ms();
-                    force_resync(cache);
-                    const bool ok = bq::platform::fast_clock_read_epoch_ms(cache, sync, out_ms);
-                    out_wall_after = precise_epoch_ms();
-                    if (!ok) {
-                        return false;
-                    }
-                    if (sync.calls_ != before_calls) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            static bool within_bracket(uint64_t actual_ms, uint64_t expected_low_ms, uint64_t expected_high_ms, uint64_t tolerance_ms = 2)
-            {
-                const uint64_t low = expected_low_ms > tolerance_ms ? expected_low_ms - tolerance_ms : 0;
-                const uint64_t high = expected_high_ms + tolerance_ms;
-                return actual_ms >= low && actual_ms <= high;
             }
 
             // Reads until the frequency is known (measured on x86 over a 20 ms window, read from a
@@ -262,21 +230,23 @@ namespace bq {
                     return;
                 }
                 uint64_t ms = 0;
-                uint64_t wall_before = 0;
-                uint64_t wall_after = 0;
                 // forward step: followed at the next anchor
                 sync.offset_ns_ = 5000000000LL;
-                result.add_result(resync_with(cache, sync, ms, wall_before, wall_after) && within_bracket(ms, wall_before + 5000, wall_after + 5000), "forward wall step followed");
+                force_resync(cache);
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, precise_epoch_ms() + 5000) <= 2, "forward wall step followed");
                 // small step back: held, time never goes backwards
                 const uint64_t before = ms;
                 sync.offset_ns_ = 5000000000LL - 300000000LL;
-                result.add_result(resync_with(cache, sync, ms, wall_before, wall_after) && ms >= before, "small backward step held");
+                force_resync(cache);
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && ms >= before, "small backward step held");
                 // large step back: followed
                 sync.offset_ns_ = -5000000000LL;
-                result.add_result(resync_with(cache, sync, ms, wall_before, wall_after) && within_bracket(ms + 5000, wall_before, wall_after), "large backward step followed");
+                force_resync(cache);
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms + 5000, precise_epoch_ms()) <= 2, "large backward step followed");
                 // the anchor survives the steps: a stepped wall clock is not a broken counter
                 sync.offset_ns_ = 0;
-                result.add_result(resync_with(cache, sync, ms, wall_before, wall_after) && within_bracket(ms, wall_before, wall_after), "counter still used after wall steps");
+                force_resync(cache);
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, precise_epoch_ms()) <= 2, "counter still used after wall steps");
             }
 
             // A wall clock step is followed once the lease expires, and not before.
@@ -289,19 +259,17 @@ namespace bq {
                     return;
                 }
                 uint64_t ms = 0;
-                uint64_t wall_before = 0;
-                uint64_t wall_after = 0;
                 sync.offset_ns_ = 10000000000LL;
-                const bool seen_at_anchor = resync_with(cache, sync, ms, wall_before, wall_after) && within_bracket(ms, wall_before + 10000, wall_after + 10000);
+                force_resync(cache);
+                bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
+                const bool seen_at_anchor = abs_diff(ms, precise_epoch_ms() + 10000) <= 2;
                 // reads inside the lease reuse the anchor instead of re-taking it; back to back reads are
                 // microseconds apart, so no lease can expire between them
                 const uint64_t renewals_before = cache.renewals_;
                 bool still_anchored = true;
                 for (uint32_t i = 0; i < 3; ++i) {
-                    const uint64_t b = precise_epoch_ms();
                     bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
-                    const uint64_t a = precise_epoch_ms();
-                    if (!within_bracket(ms, b + 10000, a + 10000)) {
+                    if (abs_diff(ms, precise_epoch_ms() + 10000) > 2) {
                         still_anchored = false;
                     }
                 }
@@ -310,10 +278,7 @@ namespace bq {
                 // and a read after the expiry follows the newer step
                 bq::platform::thread::sleep(BQ_FAST_CLOCK_RESYNC_INTERVAL_MS + 50);
                 sync.offset_ns_ = 0;
-                wall_before = precise_epoch_ms();
-                const bool expired_ok = bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
-                wall_after = precise_epoch_ms();
-                result.add_result(expired_ok && within_bracket(ms, wall_before, wall_after), "wall step followed after the lease expired");
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, precise_epoch_ms()) <= 2, "wall step followed after the lease expired");
             }
 
             // A failing system clock keeps the last anchor, so a read keeps working instead of falling
@@ -481,10 +446,7 @@ namespace bq {
                 result.add_result(taken.lease_end_counter_ > taken.base_counter_ && taken.ticks_per_ms_ >= 1, "the anchor carries a lease and a tick rate");
                 // and the read that follows is served from it, without touching the wall clock again
                 const uint64_t renewals_before = cache.renewals_;
-                const uint64_t next_before_ms = precise_epoch_ms();
-                const bool next_ok = bq::platform::fast_clock_read_epoch_ms(cache, sync, ms);
-                const uint64_t next_after_ms = precise_epoch_ms();
-                result.add_result(next_ok && within_bracket(ms, next_before_ms, next_after_ms), "a fresh anchor serves the next read");
+                result.add_result(bq::platform::fast_clock_read_epoch_ms(cache, sync, ms) && abs_diff(ms, precise_epoch_ms()) <= 2, "a fresh anchor serves the next read");
                 result.add_result(cache.renewals_ == renewals_before, "a fresh anchor is not taken twice");
             }
 
@@ -551,30 +513,23 @@ namespace bq {
 
                 bq::platform::fast_clock_thread_cache cache = {};
                 offset_sync sync;
-                if (!warm_up(cache, sync)) {
-                    result.add_result(true, "fast clock not available on this machine, counter conversion test skipped");
-                    return;
-                }
-                const uint64_t read_before_ms = precise_epoch_ms();
                 uint64_t counter = 0;
-                if (!bq::platform::fast_clock_read_counter(counter)) {
+                if (!warm_up(cache, sync) || !bq::platform::fast_clock_read_counter(counter)) {
                     result.add_result(true, "fast clock not available on this machine, counter conversion test skipped");
                     return;
                 }
-                const uint64_t read_after_ms = precise_epoch_ms();
+                const uint64_t read_ms = precise_epoch_ms();
                 bq::platform::fast_clock_anchor current = {};
                 result.add_result(bq::platform::fast_clock_get_anchor(current) && current.frequency_ >= 1000000, "the current anchor is exported");
-                result.add_result(within_bracket(bq::platform::fast_clock_anchor_epoch_ms(current, counter), read_before_ms, read_after_ms), "a counter converts by the exported anchor");
+                result.add_result(abs_diff(bq::platform::fast_clock_anchor_epoch_ms(current, counter), read_ms) <= 2, "a counter converts by the exported anchor");
                 bq::platform::thread::sleep(20);
                 uint64_t later = 0;
-                const uint64_t later_before_ms = precise_epoch_ms();
                 bq::platform::fast_clock_read_counter(later);
-                const uint64_t later_after_ms = precise_epoch_ms();
                 bq::platform::fast_clock_thread_cache converter = {};
                 uint64_t later_ms = 0;
                 uint64_t earlier_ms = 0;
                 const bool later_ok = bq::platform::fast_clock_counter_to_epoch_ms(converter, later, later_ms);
-                result.add_result(later_ok && within_bracket(later_ms, later_before_ms, later_after_ms), "a counter converts to its millisecond on another cache");
+                result.add_result(later_ok && abs_diff(later_ms, precise_epoch_ms()) <= 2, "a counter converts to its millisecond on another cache");
                 // older than the cached millisecond: the cached one, as a monotonic consumer would print
                 result.add_result(bq::platform::fast_clock_counter_to_epoch_ms(converter, counter, earlier_ms) && earlier_ms == later_ms, "an older counter does not move the cache back");
             }

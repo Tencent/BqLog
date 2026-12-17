@@ -362,14 +362,6 @@ namespace bq {
         void return_read_chunk_full_impl(const log_buffer_read_handle& handle);
 #if defined(BQ_LOG_BUFFER_DEBUG)
         void debug_check_read_thread();
-
-    public:
-        void debug_reset_read_thread()
-        {
-            read_thread_id_ = empty_thread_id_;
-        }
-
-    private:
 #endif
         bool rt_try_traverse_to_next_block_in_group(context_verify_result& out_verify_result);
         bool rt_try_traverse_to_next_group();

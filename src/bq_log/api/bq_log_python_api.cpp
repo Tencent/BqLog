@@ -35,34 +35,23 @@ static PyObject* py_str_from_utf8(const char* str, size_t len)
 }
 
 static PyObject* py_console_callback = nullptr;
-static bq::platform::atomic_trivially_constructible<bool> py_console_cb_enabled;
-static bq::platform::atomic_trivially_constructible<int32_t> py_console_cb_in_flight;
 
 // Called from C++ worker thread. Must acquire GIL before accessing any Python state.
 static void BQ_STDCALL on_console_callback(uint64_t log_id, int32_t category_idx, bq::log_level log_level, const char* content, int32_t length)
 {
-    // Gate before PyGILState_Ensure: if Python is unregistering or shutting down, we must not
-    // enter PyGILState_Ensure() (which calls pthread_exit on the calling C++ worker thread once
-    // Py_FinalizeEx begins). Unregister/uninit clears py_console_cb_enabled and waits (with the
-    // GIL released) until py_console_cb_in_flight reaches 0.
-    if (!py_console_cb_enabled.load_acquire()) {
-        return;
-    }
-    py_console_cb_in_flight.fetch_add_acq_rel(1);
-    if (!py_console_cb_enabled.load_acquire()) {
-        py_console_cb_in_flight.fetch_sub_release(1);
-        return;
-    }
-
+    // Acquire GIL first — this serializes against register/unregister
+    // which also run under GIL. Do NOT check py_console_callback before
+    // acquiring the GIL: that would be a TOCTOU race (the pointer could be
+    // cleared and DECREF'd between the check and PyGILState_Ensure).
     PyGILState_STATE gstate = PyGILState_Ensure();
     PyObject* cb = py_console_callback;
     if (!cb) {
         PyGILState_Release(gstate);
-        py_console_cb_in_flight.fetch_sub_release(1);
         return;
     }
     // INCREF to prevent the callback from being freed if another thread
-    // replaces it while we are executing.
+    // unregisters it while we are executing (after we release the GIL or
+    // if __api_unregister_console_callbacks doesn't provide a barrier).
     Py_INCREF(cb);
     PyObject* text = py_str_from_utf8(content, static_cast<size_t>(length > 0 ? length : 0));
     PyObject* args = text ? Py_BuildValue("(KiiNi)",
@@ -82,24 +71,6 @@ static void BQ_STDCALL on_console_callback(uint64_t log_id, int32_t category_idx
     }
     Py_DECREF(cb);
     PyGILState_Release(gstate);
-    py_console_cb_in_flight.fetch_sub_release(1);
-}
-
-// Disables the Python console callback, unregisters the native hook, and waits (with the GIL
-// released) until every in-flight on_console_callback invocation has exited PyGILState_Release.
-// Must be called with the GIL held.
-static void clear_console_callback_and_drain()
-{
-    py_console_cb_enabled.store_release(false);
-    PyObject* old_cb = py_console_callback;
-    py_console_callback = nullptr;
-    Py_BEGIN_ALLOW_THREADS
-        bq::api::__api_unregister_console_callbacks(on_console_callback);
-        while (py_console_cb_in_flight.load_acquire() > 0) {
-            bq::platform::thread::yield();
-        }
-    Py_END_ALLOW_THREADS
-    Py_XDECREF(old_cb);
 }
 
 // ----------------------------- helper: encode Python args into log buffer -----------------------------
@@ -825,19 +796,23 @@ static PyObject* py_register_console_callback(PyObject* self, PyObject* args)
         return nullptr;
     }
     if (callback == Py_None) {
-        if (py_console_callback || py_console_cb_enabled.load_acquire()) {
-            clear_console_callback_and_drain();
+        PyObject* old_cb = py_console_callback;
+        if (old_cb) {
+            py_console_callback = nullptr;
+            Py_BEGIN_ALLOW_THREADS
+                bq::api::__api_unregister_console_callbacks(on_console_callback);
+            Py_END_ALLOW_THREADS
+            Py_DECREF(old_cb);
         }
     } else if (PyCallable_Check(callback)) {
-        if (!py_console_callback) {
+        PyObject* old_cb = py_console_callback;
+        Py_INCREF(callback);
+        py_console_callback = callback;
+        if (!old_cb) {
             Py_BEGIN_ALLOW_THREADS
                 bq::api::__api_register_console_callbacks(on_console_callback);
             Py_END_ALLOW_THREADS
         }
-        PyObject* old_cb = py_console_callback;
-        Py_INCREF(callback);
-        py_console_callback = callback;
-        py_console_cb_enabled.store_release(true);
         Py_XDECREF(old_cb);
     } else {
         PyErr_SetString(PyExc_TypeError, "callback must be callable or None");
@@ -851,8 +826,13 @@ static PyObject* py_unregister_console_callback(PyObject* self, PyObject* args)
 {
     (void)self;
     (void)args;
-    if (py_console_callback || py_console_cb_enabled.load_acquire()) {
-        clear_console_callback_and_drain();
+    PyObject* old_cb = py_console_callback;
+    if (old_cb) {
+        py_console_callback = nullptr;
+        Py_BEGIN_ALLOW_THREADS
+            bq::api::__api_unregister_console_callbacks(on_console_callback);
+        Py_END_ALLOW_THREADS
+        Py_DECREF(old_cb);
     }
     Py_RETURN_NONE;
 }
@@ -982,14 +962,20 @@ static PyObject* py_is_enable_for(PyObject* self, PyObject* args)
 }
 
 // uninit() -> None
-// Registered via atexit during module initialization. Unregisters and drains any in-flight
-// console callback before Py_FinalizeEx begins, then flushes pending logs.
+// Called during interpreter shutdown. Must unregister the console callback
+// to prevent the C++ worker thread from calling into Python after Py_Finalize.
 static PyObject* py_uninit(PyObject* self, PyObject* args)
 {
     (void)self;
     (void)args;
-    if (py_console_callback || py_console_cb_enabled.load_acquire()) {
-        clear_console_callback_and_drain();
+    // Unregister console callback first (blocks until in-flight callbacks drain)
+    PyObject* old_cb = py_console_callback;
+    if (old_cb) {
+        py_console_callback = nullptr;
+        Py_BEGIN_ALLOW_THREADS
+            bq::api::__api_unregister_console_callbacks(on_console_callback);
+        Py_END_ALLOW_THREADS
+        Py_DECREF(old_cb);
     }
     Py_BEGIN_ALLOW_THREADS
         bq::api::__api_force_flush(0);

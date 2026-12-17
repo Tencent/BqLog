@@ -93,48 +93,12 @@ namespace bq {
 
         void try_restart_worker(log_worker* worker_ptr);
 
-        bq_forceinline bool has_pending_logs_write() const
-        {
-            return pending_logs_write_count_.load_relaxed() > 0;
-        }
-
-    private:
-        class scoped_logs_write_lock {
-        public:
-            explicit scoped_logs_write_lock(log_manager& mgr)
-                : mgr_(mgr)
-            {
-                mgr_.pending_logs_write_count_.fetch_add_acq_rel(1);
-                uint32_t spins = 0;
-                while (!mgr_.logs_lock_.try_write_lock()) {
-                    if ((++spins & 63U) == 0U) {
-                        bq::platform::thread::yield();
-                    } else {
-                        bq::platform::thread::cpu_relax();
-                    }
-                }
-                mgr_.pending_logs_write_count_.fetch_sub_release(1);
-            }
-
-            ~scoped_logs_write_lock()
-            {
-                mgr_.logs_lock_.write_unlock();
-            }
-
-            scoped_logs_write_lock(const scoped_logs_write_lock&) = delete;
-            scoped_logs_write_lock& operator=(const scoped_logs_write_lock&) = delete;
-
-        private:
-            log_manager& mgr_;
-        };
-
     private:
         bq::platform::atomic<phase> phase_;
         bq::array_inline<bq::unique_ptr<log_imp>> log_imp_list_;
         bq::log_worker public_worker_;
         bq::layout public_layout_;
         bq::platform::spin_lock_rw_crazy logs_lock_;
-        bq::platform::atomic<int32_t> pending_logs_write_count_;
         bq::platform::spin_lock uninit_lock_;
         bq::platform::atomic<int32_t> automatic_log_name_seq_;
     };
