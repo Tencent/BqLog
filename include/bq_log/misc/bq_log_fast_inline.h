@@ -222,18 +222,28 @@ namespace bq {
             }
         };
 
-#if defined(BQ_X86)
-        // Ring lines are requested 256 bytes ahead, which hides taking them back from the consumer's core (measured on x86).
-        // Apple silicon (128 byte lines, hardware store prefetch) only pays the issue slots; other ARM cores are unmeasured.
+        // 256 bytes ahead: hides taking a ring line back from the consumer's core, and requests the read cursor's
+        // line before the half-full edge needs it.
         BQ_INLINE_CONSTEXPR uint32_t prefetch_ahead_blocks = 32;
-        bq_forceinline void prefetch_ring_write(const void* address)
+#if defined(BQ_X86)
+        bq_forceinline void prefetch_ring_write(const uint8_t* blocks, uint32_t count, uint32_t index, uint32_t used)
         {
-            bq::bq_prefetch_write(address);
+            bq::bq_prefetch_write(blocks + (static_cast<size_t>((index + used + prefetch_ahead_blocks) & (count - 1)) << expected_layout::block_size_log2));
         }
 #else
-        BQ_INLINE_CONSTEXPR uint32_t prefetch_ahead_blocks = 0;
-        bq_forceinline void prefetch_ring_write(const void*)
+        // On Apple silicon (128-byte lines) an unconditional prfm pstl1keep per record issues several prefetches to
+        // the same line and hurts latency, while turning it off altogether stalls tight no-argument rings on RFO;
+        // issuing once when the record crosses a cache-line boundary keeps both the throughput and the latency.
+#if defined(BQ_APPLE)
+        BQ_INLINE_CONSTEXPR uint32_t prefetch_line_blocks = 128U >> expected_layout::block_size_log2;
+#else
+        BQ_INLINE_CONSTEXPR uint32_t prefetch_line_blocks = 64U >> expected_layout::block_size_log2;
+#endif
+        bq_forceinline void prefetch_ring_write(const uint8_t* blocks, uint32_t count, uint32_t index, uint32_t used)
         {
+            if (((index ^ (index + used)) & ~(prefetch_line_blocks - 1U)) != 0U) {
+                bq::bq_prefetch_write(blocks + (static_cast<size_t>((index + used + prefetch_ahead_blocks) & (count - 1)) << expected_layout::block_size_log2));
+            }
         }
 #endif
         // How often a call looks at the consumer's block reallocation request: about 15 us at 4 GHz, 3 ms at 24 MHz.
@@ -302,7 +312,7 @@ namespace bq {
             {
                 return -1;
             }
-            prefetch_ring_write(blocks + (static_cast<size_t>((index + used + prefetch_ahead_blocks) & (count - 1)) << l::block_size_log2));
+            prefetch_ring_write(blocks, count, index, used);
             // one 8 byte store: the block count and the size sit side by side in the chunk head
             const uint32_t chunk_head[2] = { used, record_size };
             memcpy(chunk, chunk_head, sizeof(chunk_head));
