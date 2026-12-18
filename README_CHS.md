@@ -55,7 +55,7 @@
 
 ---
 
-[![Download](https://img.shields.io/badge/⬇_下载-Release_2.8.4-blue.svg?style=for-the-badge)](https://github.com/Tencent/BqLog/releases)
+[![Download](https://img.shields.io/badge/⬇_下载-Release_2.8.5-blue.svg?style=for-the-badge)](https://github.com/Tencent/BqLog/releases)
 
 ## 📋 v2.8.x 更新亮点
 - **性能**：进一步优化了调用延迟和吞吐(v2.8.5)。

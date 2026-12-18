@@ -2,7 +2,7 @@
 
 [简体中文](CHANGELOG_CHS.md)
 
-## [Unreleased]
+## [v2.8.5] - 2026-12-18
 - **Performance**: further improved call latency and throughput.
 - **Bug fix**: Python wrapper: calling APIs that acquire internal locks (such as `create_log`, `reset_config`, `set_appender_enable`, or `uninit`) while a Python console callback is active could deadlock on the GIL; all lock-acquiring Python API entry points now release the GIL around native calls. Thanks to [@00z5a](https://github.com/00z5a) for the report and initial fix ([#106](https://github.com/Tencent/BqLog/pull/106)).
 - **Bug fix**: crash recovery: recovering an orphan or same-version oversize mmap chunk (e.g. after a process kill mid-write) could trigger `SIGABRT` in `log_buffer::verify_context`; also fixed uninitialized string move-assignment and missing self-assignment guard in `property_value` that could crash under non-zeroing allocators such as jemalloc.

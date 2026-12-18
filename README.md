@@ -56,7 +56,7 @@
 
 ---
 
-[![Download](https://img.shields.io/badge/⬇_Download-Release_2.8.4-blue.svg?style=for-the-badge)](https://github.com/Tencent/BqLog/releases)
+[![Download](https://img.shields.io/badge/⬇_Download-Release_2.8.5-blue.svg?style=for-the-badge)](https://github.com/Tencent/BqLog/releases)
 
 ## 📋 What's New in v2.8.x
 
