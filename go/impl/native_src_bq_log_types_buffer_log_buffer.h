@@ -260,6 +260,18 @@ namespace bq {
             return rt_cache_.current_reading_.is_in_recovery_reading_;
         }
 
+        // Epoch milliseconds of a fast record's first word, which holds the time or the hardware counter.
+        bq_forceinline uint64_t get_fast_record_epoch_ms(uint64_t value)
+        {
+            // One compare for a counter inside the cached millisecond; an epoch record wraps far above the bound.
+            const uint64_t counter = value - (log_head_fast_flag | log_head_counter_flag);
+            BQ_LIKELY_IF(counter < rt_cache_.fast_record_clock_.next_ms_counter_)
+            {
+                return rt_cache_.fast_record_clock_.epoch_ms_;
+            }
+            return log_head_base_def::is_counter(value) ? convert_fast_record_counter(counter) : log_head_base_def::get_epoch(value);
+        }
+
         // owner of the last chunk read if it came from an HP block
         bq_forceinline const log_thread_info* get_current_reading_thread_info() const
         {
@@ -326,6 +338,7 @@ namespace bq {
         // this run's recovery version; 0 when instance_storage is unavailable (no mmap support, or
         // no instance claimed), in which case nothing is recovered
         static uint16_t recovery_run_version();
+        uint64_t convert_fast_record_counter(uint64_t counter);
 
         // The version stamped on data that must never be recovered. It has to sit OUTSIDE the
         // recovery window: a stale run's data is only unreachable when (version_ - marked) is
@@ -414,6 +427,9 @@ namespace bq {
                 bool is_block_marked_removed = false;
                 context_verify_result verify_result;
             } mem_optimize_;
+
+            // converts inline fast records' counters; only live records fill it, recovered ones use their run's anchor
+            bq::platform::fast_clock_thread_cache fast_record_clock_ = {};
         } rt_cache_; // Cache that only access in read(consumer) thread.
 #if defined(BQ_LOG_BUFFER_DEBUG)
         alignas(BQ_CACHE_LINE_SIZE) bq::platform::thread::thread_id empty_thread_id_ = 0;

@@ -22,16 +22,16 @@ namespace bq {
         int32_t length_;
     };
     static BQ_TLS console_callback_tls_data _tls_console_callback_data;
-    static bq::type_func_ptr_console_callback console_callback_ = nullptr;
+    static bq::platform::atomic_trivially_constructible<bq::type_func_ptr_console_callback> console_callback_;
 
     void BQ_STDCALL _default_console_callback_dispacher(bq::log_level level, const char* text)
     {
-        if (console_callback_) {
+        if (auto callback = console_callback_.load_acquire()) {
             auto& data = _tls_console_callback_data;
             if (data.length_ == 0 && text) {
                 data.length_ = static_cast<int32_t>(strlen(text));
             }
-            console_callback_(data.log_id_, data.category_idx_, level, text, data.length_);
+            callback(data.log_id_, data.category_idx_, level, text, data.length_);
             data.category_idx_ = 0;
             data.length_ = 0;
             data.log_id_ = 0;
@@ -40,10 +40,13 @@ namespace bq {
         }
     }
 
-    void appender_console::console_callback::register_callback(bq::type_func_ptr_console_callback callback)
+    void appender_console::console_callback::register_callback(bq::type_func_ptr_console_callback callback, bq::type_func_ptr_console_callback expected)
     {
         bq::platform::scoped_spin_lock lock(lock_);
-        console_callback_ = callback;
+        if (expected && console_callback_.load_relaxed() != expected) {
+            return;
+        }
+        console_callback_.store_release(callback);
         if (callback) {
             bq::util::set_console_output_callback(&_default_console_callback_dispacher);
         } else {
@@ -168,8 +171,8 @@ namespace bq {
 
     void appender_console::unregister_console_callback(bq::type_func_ptr_console_callback callback)
     {
-        if (console_callback_ == callback) {
-            get_console_misc().callback().register_callback(nullptr);
+        if (callback) {
+            get_console_misc().callback().register_callback(nullptr, callback);
         }
     }
 

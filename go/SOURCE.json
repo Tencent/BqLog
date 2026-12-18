@@ -1,7 +1,7 @@
 {
-  "version": "2.8.4",
+  "version": "2.8.5",
   "module": "github.com/Tencent/BqLog/go/v2",
-  "source_commit": "04d77bf025abd11e4205f979fa8ef5b221591286",
+  "source_commit": "b36a4282812715f70e6544911bff3dbcd1700349",
   "sources": [
     {
       "path": "include/bq_common/bq_common_public_include.h",
@@ -41,11 +41,11 @@
     },
     {
       "path": "include/bq_common/platform/fast_clock.h",
-      "sha256": "84f1597ce8b163bc470ff4bb2e793a4b4fa5cf5de2e6fc3c4b2f23485308a2af"
+      "sha256": "fdf469121781cc815c1c49aa336057eab595a888d653c89f9f05c779e5ea22a6"
     },
     {
       "path": "include/bq_common/platform/inline_intrinsics.h",
-      "sha256": "86bbfa143e887abddf9cbd066dcf41f1f338cf0ef5fafe421430a0c26b0525da"
+      "sha256": "c2416ff77b81e53909a497555f9967248216ecf026bfa6f24351bc541cfa40a2"
     },
     {
       "path": "include/bq_common/platform/macros.h",
@@ -137,19 +137,19 @@
     },
     {
       "path": "include/bq_log/misc/bq_log_c_types.h",
-      "sha256": "4432949e2f6495175a659d3b6d2e7b703e9e7368571a64c6fb0551fa2240c501"
+      "sha256": "9bb18c57e5382a761dc5d1ad575fbb6b484c062bee8727e0d0aaa41398b571d4"
     },
     {
       "path": "include/bq_log/misc/bq_log_def.h",
-      "sha256": "c1a0b67f4838f8648fb17450d78ae83d0075aa03abb051189c006d5847b689f4"
+      "sha256": "c770761de6fb7bdbdfc4c97617cea4033c1c687e907e579a56dc160c7a656731"
     },
     {
       "path": "include/bq_log/misc/bq_log_fast_info.h",
-      "sha256": "5fcaa011cfad697ad5593c325c7022ee301f06189611ed1e3fb00a709cebb3c6"
+      "sha256": "25ee6cca268178fee3e61abb25c8e33e72594808cddc86e1eca0a3665262a65a"
     },
     {
       "path": "include/bq_log/misc/bq_log_fast_inline.h",
-      "sha256": "d362fe35800f4da09f0063e79fb5a995ca4fc046e84165b6be1f5c9e7be5c39b"
+      "sha256": "3b85d5ac8dd1f2f27c4377f384ca025c14cd526cc5e4d1e279426968e128e515"
     },
     {
       "path": "include/bq_log/misc/bq_log_fixed_format.h",
@@ -157,7 +157,7 @@
     },
     {
       "path": "include/bq_log/misc/bq_log_impl.h",
-      "sha256": "5c4f53f065394e1df25ee94a911ea760c6ef884401ba7a176ddc01ed24f85b33"
+      "sha256": "e7793e7e4c2f59ea5b2ee2e3e67f4ec23071082df0ad84f6ec78b48e8a163019"
     },
     {
       "path": "include/bq_log/misc/bq_log_wrapper_tools.h",
@@ -465,7 +465,7 @@
     },
     {
       "path": "src/bq_common/utils/property_ex.cpp",
-      "sha256": "36731eb16f7afaee6c583862ad48f6051784a34d5e17a02befc89fdc9882dc42"
+      "sha256": "f555ac5fbed61ac12a14e6dae56180c29838b361efb078d3b38e0b5599e213aa"
     },
     {
       "path": "src/bq_common/utils/property_ex.h",
@@ -473,7 +473,7 @@
     },
     {
       "path": "src/bq_common/utils/util.cpp",
-      "sha256": "5ca5385554de32485bd822b8f235ef636a2207494d92b173e720e70ee7e224b5"
+      "sha256": "e7d6c9992f7e8b96ecf33d5f1f629504b28d1ae1574da851097e95835e7a87a6"
     },
     {
       "path": "src/bq_common/utils/util.h",
@@ -489,7 +489,7 @@
     },
     {
       "path": "src/bq_log/api/bq_log_api.cpp",
-      "sha256": "35d9b3cb2d6edd9bb30e263b669e297fd3aebd7c3404b1bc3b0db8490795c96d"
+      "sha256": "f1da74e6dc9247df1fccb7aab29a08f0a3e3bcdc120c1a2683e59e1f2cad961e"
     },
     {
       "path": "src/bq_log/api/bq_log_go.cpp",
@@ -517,7 +517,7 @@
     },
     {
       "path": "src/bq_log/api/bq_log_python_api.cpp",
-      "sha256": "6c4061881322d92de9a877ff050e858093b5b47bcc1a746e50a769334f1cfb29"
+      "sha256": "63b547c27e79f17fa220fa5eaf8cc4df25c10239cb171d553419539b1e5b464a"
     },
     {
       "path": "src/bq_log/api/bq_log_python_api.h",
@@ -533,7 +533,7 @@
     },
     {
       "path": "src/bq_log/global/version.cpp",
-      "sha256": "89c22a657b4ee995ca759220113c77c938c0dc3400250725c4019c7fe3a94c81"
+      "sha256": "613764b6e9e3a2b44526fea254dfdb27a537636cb5bcce0775accf7fddb74f33"
     },
     {
       "path": "src/bq_log/global/version.h",
@@ -549,11 +549,11 @@
     },
     {
       "path": "src/bq_log/log/appender/appender_console.cpp",
-      "sha256": "6b69ae2f5b70b1f0591c8340d0379be0781929b8174433aa39aee580d19e95a0"
+      "sha256": "03b0e410c98656e2610e09b638a6f9c59eea025c3923132b755c406cd933c2e1"
     },
     {
       "path": "src/bq_log/log/appender/appender_console.h",
-      "sha256": "df8fcaea5a00695cabadeb2439cdeb1a963f1be4bb0f44f7f71686f60723ac3a"
+      "sha256": "ee3b88422913c71326d8ddf169a4c68dad4da9511b22caae47f0ec01e56b48c6"
     },
     {
       "path": "src/bq_log/log/appender/appender_file_base.cpp",
@@ -573,11 +573,11 @@
     },
     {
       "path": "src/bq_log/log/appender/appender_file_compressed.cpp",
-      "sha256": "661b90c158b87429e09e20862733ea51fbc9ea3b1f59f8964571d3fda7a2c90f"
+      "sha256": "02b508b0b7b858536c80851cf0899b7e3a8338050861314ca0aa9158bbbd48cc"
     },
     {
       "path": "src/bq_log/log/appender/appender_file_compressed.h",
-      "sha256": "58101cdbc7c62f796fdb6bb8210eb898913fe2b9694e216641ac263f80c6002a"
+      "sha256": "45434671bddf0fc86e36b12ed134be98ae0761e2128db926732e0a3d6b0d7e7e"
     },
     {
       "path": "src/bq_log/log/appender/appender_file_text.cpp",
@@ -629,11 +629,11 @@
     },
     {
       "path": "src/bq_log/log/log_imp.cpp",
-      "sha256": "de20fa79b377d721ac59c643d869e260914033c033f723fbd71fbd199c00fe0c"
+      "sha256": "142aa3f2fba6158db272c2b0347b4ed5ab8a23954006f4a6fb46c0fe597727c9"
     },
     {
       "path": "src/bq_log/log/log_imp.h",
-      "sha256": "7f88a85cd6bac89a71e4e8e8c361608b4df29c4ab60c185a19375c9be3ca9cfc"
+      "sha256": "b545088b5db11ddc0d956b2f6a878f382985db1505878096d446e4ce05243596"
     },
     {
       "path": "src/bq_log/log/log_level_bitmap.cpp",
@@ -653,11 +653,11 @@
     },
     {
       "path": "src/bq_log/log/log_record_reader.cpp",
-      "sha256": "dfe248d656f2ed9ad0dcce56a359480be31c0b953a2d481d64d46b4baec44f9d"
+      "sha256": "2b9e8b17ded07bb349203a3e160ab483d8cba8adb008ee99ffd55f262606857e"
     },
     {
       "path": "src/bq_log/log/log_record_reader.h",
-      "sha256": "848b055d0d919d1ac5f13f4f12b81defcf73c34219be9bedc464a00d9ae57f3b"
+      "sha256": "e8c57b9fddbf57dd3cedd9d1feca5188307311574faa4e711620a72bcfb81f69"
     },
     {
       "path": "src/bq_log/log/log_snapshot.cpp",
@@ -677,7 +677,7 @@
     },
     {
       "path": "src/bq_log/log/log_worker.cpp",
-      "sha256": "4a92eb49750c647265216c691a6377ba2f41a7e88f6559fe98726e6015ef70cd"
+      "sha256": "eaae9015b9e5995c6b6b8d217545d489098016e9acead7611335a6520d6dd334"
     },
     {
       "path": "src/bq_log/log/log_worker.h",
@@ -705,11 +705,11 @@
     },
     {
       "path": "src/bq_log/types/buffer/log_buffer.cpp",
-      "sha256": "8f328f82d6ff792ce42fc26b56a9a0a2230c9291a26d208c5485c563593933de"
+      "sha256": "8d994ae8aadba889317c7cdc34ca7090ed3701f0460bb75010e7100d1c1af236"
     },
     {
       "path": "src/bq_log/types/buffer/log_buffer.h",
-      "sha256": "9cddc838a8bef6863501c7876075aa3a70b443a814fda8918c20020bf7b3a1d2"
+      "sha256": "5306f9709d451ab0ba5cf0faebdfecc4d8b282bb5da8187a7a8420cdf475cdf8"
     },
     {
       "path": "src/bq_log/types/buffer/log_buffer_defs.h",
@@ -757,11 +757,11 @@
     },
     {
       "path": "src/bq_log/types/meta/meta_registry.cpp",
-      "sha256": "0fd4a649ac5d6ad13dbd12c5c79a8ea5523cb9d49672e6a48e469e1df1a19456"
+      "sha256": "4e6a757c8a5581465d150f0f40c30cf6c4df944b6c33e71319fd3df6e68b0518"
     },
     {
       "path": "src/bq_log/types/meta/meta_registry.h",
-      "sha256": "3e9e64927c2c91cccbb666d911b78f0d4c08d4af325a0ff6160abdb5afad4952"
+      "sha256": "883afe58627f3611584a8f85b292b26448c13f8f37b8603ae3c1919ad16acfb2"
     },
     {
       "path": "src/bq_log/types/storage/instance_storage.cpp",

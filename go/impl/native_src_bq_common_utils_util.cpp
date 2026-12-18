@@ -397,7 +397,7 @@ namespace bq {
 
     static BQ_TLS uint32_t rand_seed = 0;
     static BQ_TLS uint64_t rand_seed_64 = 0;
-    static util::type_func_ptr_bq_util_consle_callback consle_callback_ = nullptr;
+    static bq::platform::atomic_trivially_constructible<util::type_func_ptr_bq_util_consle_callback> console_callback_;
 
     uint64_t util::bq_memcpy_with_hash(void* BQ_RESTRICT dst, const void* BQ_RESTRICT src, size_t len)
     {
@@ -462,7 +462,7 @@ namespace bq {
 
     void util::log_device_console_plain_text(bq::log_level level, const char* text)
     {
-        auto callback = consle_callback_;
+        auto callback = console_callback_.load_acquire();
         if (callback) {
             callback(level, text);
         } else {
@@ -472,7 +472,7 @@ namespace bq {
 
     void util::set_console_output_callback(type_func_ptr_bq_util_consle_callback callback)
     {
-        consle_callback_ = callback;
+        console_callback_.store_release(callback);
     }
 
     void util::_default_console_output(bq::log_level level, const char* text)

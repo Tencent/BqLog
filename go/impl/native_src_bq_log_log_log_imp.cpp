@@ -415,7 +415,21 @@ namespace bq {
         id_ = 0;
     }
 
-    void log_imp::process_log_chunk(bq::log_entry_handle& read_handle, bool recovery_error)
+    bq_forceinline void log_imp::log(const log_entry_handle& handle)
+    {
+        auto category_idx = handle.get_log_head().category_idx;
+        if (categories_mask_array_.size() <= category_idx || categories_mask_array_[category_idx] == 0) {
+            return;
+        }
+        for (decltype(appenders_list_)::size_type i = 0; i < appenders_list_.size(); i++) {
+            appenders_list_[i]->log(handle);
+        }
+        if (snapshot_->is_enable()) {
+            snapshot_->write_data(handle);
+        }
+    }
+
+    bq_forceinline void log_imp::process_log_chunk(bq::log_entry_handle& read_handle, bool recovery_error)
     {
         BQ_LIKELY_IF(recover_status_ == recover_status_enum::recovered && !buffer_->is_current_reading_recovered())
         {
@@ -423,6 +437,11 @@ namespace bq {
             log(read_handle);
             return;
         }
+        process_recovery_chunk(read_handle, recovery_error);
+    }
+
+    void log_imp::process_recovery_chunk(bq::log_entry_handle& read_handle, bool recovery_error)
+    {
         bool is_recovered_entry = false;
         BQ_UNLIKELY_IF(buffer_->is_current_reading_recovered())
         {
@@ -498,20 +517,6 @@ namespace bq {
         }
     }
 
-    void log_imp::log(const log_entry_handle& handle)
-    {
-        auto category_idx = handle.get_log_head().category_idx;
-        if (categories_mask_array_.size() <= category_idx || categories_mask_array_[category_idx] == 0) {
-            return;
-        }
-        for (decltype(appenders_list_)::size_type i = 0; i < appenders_list_.size(); i++) {
-            appenders_list_[i]->log(handle);
-        }
-        if (snapshot_->is_enable()) {
-            snapshot_->write_data(handle);
-        }
-    }
-
     void log_imp::log_recovered(const log_entry_handle& handle, bool recovery_error)
     {
         auto category_idx = handle.get_log_head().category_idx;
@@ -578,6 +583,7 @@ namespace bq {
 #endif
         constexpr uint64_t flush_io_min_interval_ms = 100;
         uint64_t current_epoch_ms = 0;
+        _log_entry_head_def standard;
         bool did_work = false;
         while (true) {
             auto read_chunk = buffer_->read_chunk();
@@ -586,10 +592,9 @@ namespace bq {
                 did_work = true;
                 bq::log_entry_handle log_item(read_chunk.data_addr, read_chunk.data_size);
                 bool recovery_error = false;
-                if (!log_record_reader::read(*buffer_, read_chunk.data_addr, read_chunk.data_size,
-                        fast_record_data_, log_item)) {
+                if (!log_record_reader::read(*buffer_, standard, log_item)) {
                     recovery_error = log_record_reader::make_recovery_error(*buffer_,
-                        read_chunk.data_addr, read_chunk.data_size, fast_record_data_, log_item);
+                        read_chunk.data_addr, read_chunk.data_size, recovery_error_data_, log_item);
                     if (!recovery_error) {
                         continue;
                     }

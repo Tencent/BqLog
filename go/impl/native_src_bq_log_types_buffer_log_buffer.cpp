@@ -150,6 +150,15 @@ namespace bq {
 
     void log_buffer::log_tls_info::bind_fast_state(_api_fast_log_thread_state* state)
     {
+        // The inline path stores the raw counter: a thread is bound once the clock is anchored and the anchor saved
+        // for recovery. Until then (x86 measures the counter frequency for 20 ms) it keeps taking the slow path.
+        if (fast_state_ != state) {
+            bq::platform::fast_clock_anchor anchor;
+            if (!bq::platform::fast_clock_get_anchor(anchor)) {
+                return;
+            }
+            meta_registry::instance().save_clock_anchor(anchor);
+        }
         fast_state_ = state;
         fast_state_buffer_id_ = cur_log_buffer_id_;
         publish_fast_state(cur_buffer_info_ ? cur_buffer_info_->cur_block_ : nullptr);
@@ -358,6 +367,22 @@ namespace bq {
     const fast_format_meta* log_buffer::resolve_fast_log_meta(uint16_t version, uint64_t old_addr)
     {
         return meta_registry::instance().resolve_recovered(version, old_addr);
+    }
+
+    uint64_t log_buffer::convert_fast_record_counter(uint64_t counter)
+    {
+        uint64_t epoch_ms = 0;
+        if (is_current_reading_recovered()) {
+            // the counter of another run, maybe of another boot: only that run's saved anchor converts it
+            bq::platform::fast_clock_anchor anchor;
+            if (meta_registry::instance().resolve_recovered_clock_anchor(get_current_reading_version(), anchor)) {
+                epoch_ms = bq::platform::fast_clock_anchor_epoch_ms(anchor, counter);
+            }
+        } else {
+            bq::platform::fast_clock_counter_to_epoch_ms(rt_cache_.fast_record_clock_, counter, epoch_ms);
+        }
+        // the inline path is bound only once the clock is anchored, so 0 means a damaged or unsaved anchor
+        return epoch_ms ? epoch_ms : bq::platform::high_performance_epoch_ms();
     }
 
 #if defined(BQ_UNIT_TEST)
@@ -640,10 +665,12 @@ namespace bq {
             else
             {
                 // for recovering
-                auto iter = rt_cache_.current_reading_.recovery_records_[static_cast<uint16_t>(version_ - 1 - context.version_)].find(context.get_tls_info());
-#if defined(BQ_LOG_BUFFER_DEBUG)
-                assert((iter != rt_cache_.current_reading_.recovery_records_[static_cast<uint16_t>(version_ - 1 - context.version_)].end()) && "unknowing thread found in recovering");
-#endif
+                auto& recovery_map = rt_cache_.current_reading_.recovery_records_[static_cast<uint16_t>(version_ - 1 - context.version_)];
+                auto iter = recovery_map.find(context.get_tls_info());
+                if (iter == recovery_map.end()) {
+                    // Orphan chunk (e.g. oversize chunk committed without its LP parent) has no recovery record.
+                    return context_verify_result::seq_invalid;
+                }
                 auto expected_seq = iter->value();
                 if (context.seq_ == expected_seq) {
                     return context_verify_result::valid;
@@ -703,11 +730,14 @@ namespace bq {
             // for recovering data
             const uint16_t version_idx = static_cast<uint16_t>(version_ - 1 - context.version_);
             auto& recover_map = rt_cache_.current_reading_.recovery_records_[version_idx];
+            auto iter = recover_map.find(context.get_tls_info());
 #if defined(BQ_LOG_BUFFER_DEBUG)
-            assert((recover_map.find(context.get_tls_info()) != recover_map.end()) && "unregister none exist seq");
+            assert((iter != recover_map.end()) && "unregister none exist seq");
 #endif
-            ++recover_map[context.get_tls_info()];
-            ++rt_cache_.current_reading_.recovery_replayed_counts_[version_idx];
+            if (iter != recover_map.end()) {
+                ++iter->value();
+                ++rt_cache_.current_reading_.recovery_replayed_counts_[version_idx];
+            }
 #if defined(BQ_UNIT_TEST)
             // In unit tests, recovery happens in the same process, so the pointer is valid and safe to delete.
             if (context.is_thread_finished_) {
@@ -1178,7 +1208,10 @@ namespace bq {
                                     break;
                                 } else if (read_handle.result == enum_buffer_result_code::success) {
                                     const auto& context = *reinterpret_cast<const context_head*>(read_handle.data_addr);
-                                    auto verify_result = verify_context(context);
+                                    const auto& oversize_buffer_context = oversize_buffer.buffer_.get_misc_data<context_head>();
+                                    auto verify_result = (context.version_ != oversize_buffer_context.version_)
+                                        ? context_verify_result::version_invalid
+                                        : verify_context(context);
                                     switch (verify_result) {
                                     case bq::log_buffer::context_verify_result::valid:
                                     case bq::log_buffer::context_verify_result::version_pending:
@@ -1408,11 +1441,26 @@ namespace bq {
                     current_oversize_buffer_index_.store(u64_value, bq::platform::memory_order::seq_cst);
                 }
                 auto recovery_buffer = bq::make_unique<oversize_buffer_obj_def>(default_buffer_size, full_path, false);
+                if (!recovery_buffer->buffer_.is_valid()) {
+                    bq::util::log_device_console(bq::log_level::warning, "remove invalid mmap file when recovery:%s, invalid buffer", full_path.c_str());
+                    recovery_buffer.reset();
+                    config_.storage->remove(full_path);
+                    continue;
+                }
                 const auto& oversize_buffer_context = recovery_buffer->buffer_.get_misc_data<context_head>();
+                const uint16_t version_idx = static_cast<uint16_t>(version_ - 1 - oversize_buffer_context.version_);
+                const bool is_valid_recovery_version = version_idx < MAX_RECOVERY_VERSION_RANGE;
+                const bool has_parent_record = is_valid_recovery_version
+                    && (rt_cache_.current_reading_.recovery_records_[version_idx].find(oversize_buffer_context.get_tls_info())
+                        != rt_cache_.current_reading_.recovery_records_[version_idx].end());
                 if (oversize_buffer_context.seq_ != UINT32_MAX
                     || oversize_buffer_context.is_external_ref_ != true
-                    || !is_version_valid(oversize_buffer_context.version_)) {
+                    || !is_valid_recovery_version) {
                     bq::util::log_device_console(bq::log_level::warning, "remove invalid mmap file when recovery:%s, invalid context", full_path.c_str());
+                    recovery_buffer.reset();
+                    config_.storage->remove(full_path);
+                } else if (!has_parent_record) {
+                    // Already consumed before exit or orphaned without an LP parent; cannot be referenced.
                     recovery_buffer.reset();
                     config_.storage->remove(full_path);
                 } else {

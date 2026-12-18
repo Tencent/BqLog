@@ -416,7 +416,8 @@ namespace bq {
             return false;
         }
         bq::fast_inline::site_init_guard guard(&site);
-        const uint32_t* current_level_word = bq::fast_inline::load_level_word_acquire(site);
+        auto& level_word = bq::fast_inline::site_field<const uint32_t*>(site, offsetof(bq::_api_fast_log_site_handle, level_word));
+        const uint32_t* current_level_word = level_word.load_acquire();
         // a zeroed handle (no BQ_FAST_LOG_SITE_INITIALIZER) has a null level_word: also uninitialized
         if (current_level_word && current_level_word != &bq::fast_inline::fast_inline_state<>::no_level) {
             return true;
@@ -429,16 +430,16 @@ namespace bq {
                 category_index, static_cast<uint8_t>(bq::tools::_is_bq_log_format_type<STR>::arg_type),
                 reinterpret_cast<const char*>(&normalized[sizeof(uint32_t)]),
                 static_cast<uint32_t>(format_size), arg_types, arg_count)) {
-            site.format_meta_addr = fast_log_refused_meta;
+            bq::fast_inline::site_field<uint64_t>(site, offsetof(bq::_api_fast_log_site_handle, format_meta_addr)).store_relaxed(fast_log_refused_meta);
             return false;
         }
-        // publish level_word last with release order: the inline path reads it with acquire and
-        // must never observe a site whose meta address or buffer id is not yet visible
-        site.format_meta_addr = new_site.format_meta_addr;
-        site.buffer_id = new_site.buffer_id;
+        // level_word is published last with release order; the inline path reads the meta address and the buffer id
+        // relaxed, so they are atomic stores (each changes once, from its initial value, which the inline path refuses)
+        bq::fast_inline::site_field<uint64_t>(site, offsetof(bq::_api_fast_log_site_handle, format_meta_addr)).store_relaxed(new_site.format_meta_addr);
+        bq::fast_inline::site_field<uint64_t>(site, offsetof(bq::_api_fast_log_site_handle, buffer_id)).store_relaxed(new_site.buffer_id);
         site.log_id = new_site.log_id;
         site.buffer_ptr = new_site.buffer_ptr;
-        bq::fast_inline::store_level_word_release(site, new_site.level_word);
+        level_word.store_release(new_site.level_word);
         return true;
     }
 
@@ -465,8 +466,8 @@ namespace bq {
         if (!log.is_enabled_for(category_index, level)) {
             return fast_log_slow_step::skip;
         }
-        const uint32_t* level_word = bq::fast_inline::load_level_word_acquire(site);
-        if (site.format_meta_addr == fast_log_refused_meta) {
+        const uint32_t* level_word = bq::fast_inline::site_field<const uint32_t*>(site, offsetof(bq::_api_fast_log_site_handle, level_word)).load_acquire();
+        if (bq::fast_inline::site_field<uint64_t>(site, offsetof(bq::_api_fast_log_site_handle, format_meta_addr)).load_relaxed() == fast_log_refused_meta) {
             return fast_log_slow_step::fallback;
         }
         const bool inited = level_word != &bq::fast_inline::fast_inline_state<>::no_level;
@@ -546,13 +547,15 @@ namespace bq {
     bq_forceinline bool fast_log_inline(const bq::_api_fast_log_site_handle& site, bq::log_level level,
         uint32_t args_size, const FILL& fill)
     {
-        const uint32_t* level_word = bq::fast_inline::load_level_word_acquire(site);
+        // A stale site field takes the slow path. The ring's release store publishes the record.
+        const uint32_t* level_word = bq::fast_inline::site_field<const uint32_t*>(site, offsetof(bq::_api_fast_log_site_handle, level_word)).load_relaxed();
         BQ_UNLIKELY_IF(((*level_word >> static_cast<uint32_t>(level)) & 1U) == 0)
         {
             return false;
         }
-        const int32_t result = bq::fast_inline::write(site.buffer_id,
-            bq::fast_inline::fast_meta_by_site { &site }, args_size, fill);
+        const auto buffer_id = bq::fast_inline::site_field<uint64_t>(site, offsetof(bq::_api_fast_log_site_handle, buffer_id)).load_relaxed();
+        const int32_t result = bq::fast_inline::write(buffer_id,
+            bq::fast_inline::site_field<uint64_t>(site, offsetof(bq::_api_fast_log_site_handle, format_meta_addr)), args_size, fill);
         BQ_UNLIKELY_IF(result > 0)
         {
             bq::api::__api_fast_log_notify_low_space(&site);

@@ -36,22 +36,24 @@ static PyObject* py_str_from_utf8(const char* str, size_t len)
 
 static PyObject* py_console_callback = nullptr;
 
-// Called from C++ worker thread. Must acquire GIL before accessing any Python state.
+// Count entries before acquiring the GIL. Closing and admission share one atomic order.
+static constexpr int32_t callback_closed = INT32_MIN;
+static bq::platform::atomic_trivially_constructible<int32_t> callback_state;
+
 static void BQ_STDCALL on_console_callback(uint64_t log_id, int32_t category_idx, bq::log_level log_level, const char* content, int32_t length)
 {
-    // Acquire GIL first — this serializes against register/unregister
-    // which also run under GIL. Do NOT check py_console_callback before
-    // acquiring the GIL: that would be a TOCTOU race (the pointer could be
-    // cleared and DECREF'd between the check and PyGILState_Ensure).
+    if (callback_state.fetch_add_acquire(1) & callback_closed) {
+        callback_state.fetch_sub_release(1);
+        return;
+    }
     PyGILState_STATE gstate = PyGILState_Ensure();
     PyObject* cb = py_console_callback;
     if (!cb) {
         PyGILState_Release(gstate);
+        callback_state.fetch_sub_release(1);
         return;
     }
-    // INCREF to prevent the callback from being freed if another thread
-    // unregisters it while we are executing (after we release the GIL or
-    // if __api_unregister_console_callbacks doesn't provide a barrier).
+    // The callback may unregister itself.
     Py_INCREF(cb);
     PyObject* text = py_str_from_utf8(content, static_cast<size_t>(length > 0 ? length : 0));
     PyObject* args = text ? Py_BuildValue("(KiiNi)",
@@ -71,6 +73,7 @@ static void BQ_STDCALL on_console_callback(uint64_t log_id, int32_t category_idx
     }
     Py_DECREF(cb);
     PyGILState_Release(gstate);
+    callback_state.fetch_sub_release(1);
 }
 
 // ----------------------------- helper: encode Python args into log buffer -----------------------------
@@ -352,7 +355,10 @@ static PyObject* py_create_log(PyObject* self, PyObject* args)
         }
     }
 
-    uint64_t log_id = bq::api::__api_create_log(log_name, config, categories_count, category_names);
+    uint64_t log_id = 0;
+    Py_BEGIN_ALLOW_THREADS
+        log_id = bq::api::__api_create_log(log_name, config, categories_count, category_names);
+    Py_END_ALLOW_THREADS
 
     // Release temporary utf8 bytes objects
     if (utf8_objs) {
@@ -377,7 +383,10 @@ static PyObject* py_log_reset_config(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "ss", &log_name, &config)) {
         return nullptr;
     }
-    bool result = bq::api::__api_log_reset_config(log_name, config);
+    bool result = false;
+    Py_BEGIN_ALLOW_THREADS
+        result = bq::api::__api_log_reset_config(log_name, config);
+    Py_END_ALLOW_THREADS
     return PyBool_FromLong(result ? 1L : 0L);
 }
 
@@ -509,7 +518,9 @@ static PyObject* py_set_appender_enable(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "Ksi", &log_id_ull, &appender_name, &enable)) {
         return nullptr;
     }
-    bq::api::__api_set_appender_enable(static_cast<uint64_t>(log_id_ull), appender_name, enable != 0);
+    Py_BEGIN_ALLOW_THREADS
+        bq::api::__api_set_appender_enable(static_cast<uint64_t>(log_id_ull), appender_name, enable != 0);
+    Py_END_ALLOW_THREADS
     Py_RETURN_NONE;
 }
 
@@ -518,7 +529,10 @@ static PyObject* py_get_logs_count(PyObject* self, PyObject* args)
 {
     (void)self;
     (void)args;
-    uint32_t count = bq::api::__api_get_logs_count();
+    uint32_t count = 0;
+    Py_BEGIN_ALLOW_THREADS
+        count = bq::api::__api_get_logs_count();
+    Py_END_ALLOW_THREADS
     return PyLong_FromUnsignedLong(static_cast<unsigned long>(count));
 }
 
@@ -530,7 +544,10 @@ static PyObject* py_get_log_id_by_index(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "I", &index)) {
         return nullptr;
     }
-    uint64_t id = bq::api::__api_get_log_id_by_index(index);
+    uint64_t id = 0;
+    Py_BEGIN_ALLOW_THREADS
+        id = bq::api::__api_get_log_id_by_index(index);
+    Py_END_ALLOW_THREADS
     return PyLong_FromUnsignedLongLong(id);
 }
 
@@ -543,7 +560,11 @@ static PyObject* py_get_log_name_by_id(PyObject* self, PyObject* args)
         return nullptr;
     }
     bq::_api_string_def name_def = { nullptr, 0 };
-    if (!bq::api::__api_get_log_name_by_id(static_cast<uint64_t>(log_id_ull), &name_def)) {
+    bool ok = false;
+    Py_BEGIN_ALLOW_THREADS
+        ok = bq::api::__api_get_log_name_by_id(static_cast<uint64_t>(log_id_ull), &name_def);
+    Py_END_ALLOW_THREADS
+    if (!ok) {
         Py_RETURN_NONE;
     }
     return PyUnicode_FromString(name_def.str ? name_def.str : "");
@@ -557,7 +578,10 @@ static PyObject* py_get_log_categories_count(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "K", &log_id_ull)) {
         return nullptr;
     }
-    uint32_t count = bq::api::__api_get_log_categories_count(static_cast<uint64_t>(log_id_ull));
+    uint32_t count = 0;
+    Py_BEGIN_ALLOW_THREADS
+        count = bq::api::__api_get_log_categories_count(static_cast<uint64_t>(log_id_ull));
+    Py_END_ALLOW_THREADS
     return PyLong_FromUnsignedLong(static_cast<unsigned long>(count));
 }
 
@@ -571,7 +595,11 @@ static PyObject* py_get_log_category_name_by_index(PyObject* self, PyObject* arg
         return nullptr;
     }
     bq::_api_string_def name_def = { nullptr, 0 };
-    if (!bq::api::__api_get_log_category_name_by_index(static_cast<uint64_t>(log_id_ull), index, &name_def)) {
+    bool ok = false;
+    Py_BEGIN_ALLOW_THREADS
+        ok = bq::api::__api_get_log_category_name_by_index(static_cast<uint64_t>(log_id_ull), index, &name_def);
+    Py_END_ALLOW_THREADS
+    if (!ok) {
         Py_RETURN_NONE;
     }
     return PyUnicode_FromString(name_def.str ? name_def.str : "");
@@ -585,8 +613,11 @@ static PyObject* py_get_log_merged_log_level_bitmap_by_log_id(PyObject* self, Py
     if (!PyArg_ParseTuple(args, "K", &log_id_ull)) {
         return nullptr;
     }
-    const uint32_t* bitmap = bq::api::__api_get_log_merged_log_level_bitmap_by_log_id(
-        static_cast<uint64_t>(log_id_ull));
+    const uint32_t* bitmap = nullptr;
+    Py_BEGIN_ALLOW_THREADS
+        bitmap = bq::api::__api_get_log_merged_log_level_bitmap_by_log_id(
+            static_cast<uint64_t>(log_id_ull));
+    Py_END_ALLOW_THREADS
     if (!bitmap) {
         return PyLong_FromUnsignedLong(0UL);
     }
@@ -602,8 +633,11 @@ static PyObject* py_get_log_category_masks_array_by_log_id(PyObject* self, PyObj
     if (!PyArg_ParseTuple(args, "KI", &log_id_ull, &category_count)) {
         return nullptr;
     }
-    const uint8_t* masks = bq::api::__api_get_log_category_masks_array_by_log_id(
-        static_cast<uint64_t>(log_id_ull));
+    const uint8_t* masks = nullptr;
+    Py_BEGIN_ALLOW_THREADS
+        masks = bq::api::__api_get_log_category_masks_array_by_log_id(
+            static_cast<uint64_t>(log_id_ull));
+    Py_END_ALLOW_THREADS
     PyObject* list = PyList_New(static_cast<Py_ssize_t>(category_count));
     if (!list)
         return nullptr;
@@ -622,8 +656,11 @@ static PyObject* py_get_log_print_stack_level_bitmap_by_log_id(PyObject* self, P
     if (!PyArg_ParseTuple(args, "K", &log_id_ull)) {
         return nullptr;
     }
-    const uint32_t* bitmap = bq::api::__api_get_log_print_stack_level_bitmap_by_log_id(
-        static_cast<uint64_t>(log_id_ull));
+    const uint32_t* bitmap = nullptr;
+    Py_BEGIN_ALLOW_THREADS
+        bitmap = bq::api::__api_get_log_print_stack_level_bitmap_by_log_id(
+            static_cast<uint64_t>(log_id_ull));
+    Py_END_ALLOW_THREADS
     if (!bitmap) {
         return PyLong_FromUnsignedLong(0UL);
     }
@@ -639,7 +676,9 @@ static PyObject* py_log_device_console(PyObject* self, PyObject* args)
     if (!PyArg_ParseTuple(args, "is", &level, &content)) {
         return nullptr;
     }
-    bq::api::__api_log_device_console(static_cast<bq::log_level>(level), content);
+    Py_BEGIN_ALLOW_THREADS
+        bq::api::__api_log_device_console(static_cast<bq::log_level>(level), content);
+    Py_END_ALLOW_THREADS
     Py_RETURN_NONE;
 }
 
@@ -751,6 +790,15 @@ static PyObject* py_log_decode(PyObject* self, PyObject* args)
     return PyBool_FromLong(ok ? 1L : 0L);
 }
 
+// The GIL serializes registration. A running callback owns its reference and may unregister itself.
+static void clear_console_callback()
+{
+    if (py_console_callback) {
+        bq::api::__api_unregister_console_callbacks(on_console_callback);
+        Py_CLEAR(py_console_callback);
+    }
+}
+
 // register_console_callback(callback) -> None
 static PyObject* py_register_console_callback(PyObject* self, PyObject* args)
 {
@@ -760,19 +808,18 @@ static PyObject* py_register_console_callback(PyObject* self, PyObject* args)
         return nullptr;
     }
     if (callback == Py_None) {
-        if (py_console_callback) {
-            bq::api::__api_unregister_console_callbacks(on_console_callback);
-            Py_DECREF(py_console_callback);
-            py_console_callback = nullptr;
-        }
+        clear_console_callback();
     } else if (PyCallable_Check(callback)) {
-        if (py_console_callback) {
-            bq::api::__api_unregister_console_callbacks(on_console_callback);
-            Py_DECREF(py_console_callback);
+        if (callback_state.load_relaxed() & callback_closed) {
+            return PyErr_Format(PyExc_RuntimeError, "BqLog is shutting down");
         }
+        PyObject* old = py_console_callback;
+        Py_INCREF(callback);
         py_console_callback = callback;
-        Py_INCREF(py_console_callback);
-        bq::api::__api_register_console_callbacks(on_console_callback);
+        if (!old) {
+            bq::api::__api_register_console_callbacks(on_console_callback);
+        }
+        Py_XDECREF(old);
     } else {
         PyErr_SetString(PyExc_TypeError, "callback must be callable or None");
         return nullptr;
@@ -780,16 +827,11 @@ static PyObject* py_register_console_callback(PyObject* self, PyObject* args)
     Py_RETURN_NONE;
 }
 
-// unregister_console_callback() -> None
 static PyObject* py_unregister_console_callback(PyObject* self, PyObject* args)
 {
     (void)self;
     (void)args;
-    if (py_console_callback) {
-        bq::api::__api_unregister_console_callbacks(on_console_callback);
-        Py_DECREF(py_console_callback);
-        py_console_callback = nullptr;
-    }
+    clear_console_callback();
     Py_RETURN_NONE;
 }
 
@@ -924,13 +966,14 @@ static PyObject* py_uninit(PyObject* self, PyObject* args)
 {
     (void)self;
     (void)args;
-    // Unregister console callback first (blocks until in-flight callbacks drain)
-    if (py_console_callback) {
-        bq::api::__api_unregister_console_callbacks(on_console_callback);
-        Py_DECREF(py_console_callback);
-        py_console_callback = nullptr;
-    }
-    bq::api::__api_force_flush(0);
+    callback_state.fetch_or_acq_rel(callback_closed);
+    clear_console_callback();
+    Py_BEGIN_ALLOW_THREADS
+        while (callback_state.load_acquire() != callback_closed) {
+            bq::platform::thread::yield();
+        }
+        bq::api::__api_force_flush(0);
+    Py_END_ALLOW_THREADS
     Py_RETURN_NONE;
 }
 

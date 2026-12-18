@@ -261,16 +261,16 @@ namespace bq {
         type_ = rhs.type_;
         switch (type_) {
         case enum_property_value_type::boolean_type:
-            *this = (bool_type)rhs;
+            as_bool() = rhs.as_bool();
             break;
         case enum_property_value_type::decimal_type:
-            *this = (decimal_type)rhs;
+            as_decimal() = rhs.as_decimal();
             break;
         case enum_property_value_type::integral_type:
-            *this = (integral_type)rhs;
+            as_integral() = rhs.as_integral();
             break;
         case enum_property_value_type::string_type:
-            *this = (string_type)rhs;
+            new (&as_string(), bq::enum_new_dummy::dummy) string_type(rhs.as_string());
             break;
         case enum_property_value_type::array_type: {
             auto& src_array = rhs.as_array(true);
@@ -383,6 +383,7 @@ namespace bq {
     }
 
     property_value::property_value(const property_value& rhs)
+        : type_(enum_property_value_type::null_type)
     {
         init_debug_ptrs();
         copy_data_from(rhs);
@@ -522,6 +523,9 @@ namespace bq {
 
     property_value& property_value::operator=(const property_value& rhs)
     {
+        if (this == &rhs) {
+            return *this;
+        }
         clear_data();
         copy_data_from(rhs);
         return *this;
@@ -529,6 +533,9 @@ namespace bq {
 
     property_value& property_value::operator=(property_value&& rhs) noexcept
     {
+        if (this == &rhs) {
+            return *this;
+        }
         clear_data();
         copy_data_from(bq::move(rhs));
         return *this;

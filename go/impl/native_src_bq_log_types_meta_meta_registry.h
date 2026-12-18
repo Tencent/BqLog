@@ -55,6 +55,11 @@ namespace bq {
         // resolved records of a previous run
         const fast_format_meta* resolve_recovered(uint16_t version, uint64_t arena_addr);
 
+        // Keeps the clock's anchor in this run's meta records: a recovered fast record stores the raw counter.
+        void save_clock_anchor(const bq::platform::fast_clock_anchor& anchor);
+        // the last anchor a previous run saved; false when it saved none
+        bool resolve_recovered_clock_anchor(uint16_t version, bq::platform::fast_clock_anchor& out_anchor);
+
         // builds the entry bytes for a format registration (fast_format_meta head + format string + arg types, align_8)
         static bool build_format_entry(const char* format, uint32_t format_size,
             uint8_t level, uint32_t category_idx, uint8_t format_type,
@@ -90,10 +95,18 @@ namespace bq {
             uint16_t segment_index;
             uint64_t run_serial;
             uint32_t committed_size; // bytes of entries after the head
-            uint8_t reserved[36];
+            uint32_t reserved;
+            // Segment 0 only: the run's latest clock anchor, 0 frequency when none. Reserved space until 2.8.4,
+            // which writes zeros there and does not read it.
+            uint64_t clock_counter;
+            uint64_t clock_epoch_ns;
+            uint64_t clock_frequency;
+            uint64_t clock_checksum; // get_hash_64 of the three fields above
         } BQ_PACK_END
         static_assert(sizeof(meta_record_head) == 64, "meta record head size");
         static_assert(offsetof(meta_record_head, committed_size) == 24, "meta record head layout");
+        static_assert(offsetof(meta_record_head, clock_counter) == 32, "meta record head layout");
+        static_assert(offsetof(meta_record_head, clock_checksum) == 56, "meta record head layout");
 
         BQ_PACK_BEGIN
         struct alignas(8) meta_record_entry_head {
@@ -104,10 +117,11 @@ namespace bq {
         static_assert(sizeof(meta_record_entry_head) == 16, "meta record entry head size");
 
         struct recovered_version {
-            uint16_t version;
-            bool loaded;
-            bq::array<bq::unique_ptr<normal_buffer>> segments;
-            bq::hash_map<uint64_t, const fast_format_meta*> map;
+            uint16_t version_;
+            bool loaded_;
+            bq::array<bq::unique_ptr<normal_buffer>> segments_;
+            bq::hash_map<uint64_t, const fast_format_meta*> map_;
+            bq::platform::fast_clock_anchor clock_anchor_; // frequency 0 when the run saved none
         };
 
         meta_registry() = default;
@@ -125,6 +139,9 @@ namespace bq {
         bool meta_records_open_segment_locked(uint32_t min_capacity);
         void cleanup_expired_locked();
         recovered_version* load_version_locked(uint16_t version);
+        static uint64_t clock_anchor_hash(const meta_record_head& head);
+        static void write_clock_anchor(meta_record_head& head, const bq::platform::fast_clock_anchor& anchor);
+        static bq::platform::fast_clock_anchor read_clock_anchor(const meta_record_head& head);
 
         bq::platform::spin_lock lock_;
         bq::array<arena_block> blocks_;
@@ -137,6 +154,7 @@ namespace bq {
         uint16_t meta_records_run_version_ = 0; // run version the open segments belong to (0 = none)
         bq::array<bq::unique_ptr<normal_buffer>> meta_records_segments_;
         uint16_t meta_records_next_segment_index_ = 0;
+        bq::platform::fast_clock_anchor clock_anchor_ = {};
         // recovered versions
         bq::array<bq::unique_ptr<recovered_version>> recovered_;
 
