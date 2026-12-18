@@ -60,6 +60,7 @@
 
 ## 📋 What's New in v2.8.x
 
+- **Performance**: further improved call latency and throughput (v2.8.5).
 - **Godot 4 support (v2.8.4+, GDExtension)**: official `addons/bqlog` plugin for Godot 4.2+ (Windows, macOS, Linux, Android, HarmonyOS / OpenHarmony, iOS) with zero-GC GDScript logging, Category Log `.gd` generation, and shared in-process singleton across GDScript, Godot C#, and C++. See the [engine integration guide](docs/ENGINE_INTEGRATION.md#godot-4-gdextension).
 
 - **New encrypted log format**: an upgraded encryption scheme that resists known-plaintext attacks and AI-assisted analysis.

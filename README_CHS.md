@@ -58,7 +58,7 @@
 [![Download](https://img.shields.io/badge/⬇_下载-Release_2.8.4-blue.svg?style=for-the-badge)](https://github.com/Tencent/BqLog/releases)
 
 ## 📋 v2.8.x 更新亮点
-
+- **性能**：进一步优化了调用延迟和吞吐(v2.8.5)。
 - **Godot 4 支持（v2.8.4+，GDExtension）**：自 2.8.4 起正式提供 Godot 4.2+ 的 `addons/bqlog` 原生插件（Windows / macOS / Linux / Android / HarmonyOS & OpenHarmony / iOS），支持零 GC GDScript 写日志、Category Log `.gd` 生成以及 GDScript / Godot C# / C++ 进程内共享唯一单例，详见[引擎集成指南](docs/ENGINE_INTEGRATION_CHS.md#godot-4gdextension)。
 
 - **新的加密日志格式**：加密方案升级，可以抵抗已知明文攻击和 AI 分析。
