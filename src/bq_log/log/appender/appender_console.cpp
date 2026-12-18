@@ -228,6 +228,11 @@ namespace bq {
             data.length_ = (int32_t)log_entry_cache_.size();
             data.log_id_ = parent_log_->id();
             util::log_device_console_plain_text(level, log_entry_cache_.c_str());
+            // Consume the metadata even when no callback is installed. Otherwise
+            // it would be reused by the next callback-enabled console message.
+            data.category_idx_ = 0;
+            data.length_ = 0;
+            data.log_id_ = 0;
         }
         return true;
     }
