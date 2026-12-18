@@ -141,9 +141,10 @@ namespace bq {
         bq_forceinline bool fast_impl(const bq::log& l, const Args&... args)
         {
             auto& site = fast_info_site_holder<F, static_cast<uint8_t>(LEVEL), CAT, fast_wire_of<Args>()...>::site.value;
-            // relaxed, as load_level_word_relaxed: v is published in one store, so a read sees 0 (refused by the level
+            // Relaxed, as in fast_log_inline: v is published in one store, so a read sees 0 (refused by the level
             // test) or the final value, and the ring's store-release orders it before the record reaches the consumer
-            const uint64_t v = BQ_PACK_ACCESS_BY_TYPE(site.v, bq::platform::atomic<uint64_t>).load_relaxed();
+            const auto& meta = BQ_PACK_ACCESS_BY_TYPE(site.v, bq::platform::atomic<uint64_t>);
+            const uint64_t v = meta.load_relaxed();
             const uint32_t word = log_access::level_words(l)[CAT];
             // no arguments: the record is just the head, so nothing to size or fill
             if constexpr (sizeof...(Args) == 0) {
@@ -153,7 +154,7 @@ namespace bq {
                 BQ_LIKELY_IF(static_cast<uint8_t>(word & v) != 0)
                 {
                     const int32_t r = bq::fast_inline::write(log_access::buffer_id(l),
-                        bq::fast_inline::fast_meta_by_site_v { &site.v }, 0, [](uint8_t*) {});
+                        meta, 0, [](uint8_t*) {});
                     BQ_UNLIKELY_IF(r > 0)
                     {
                         bq::api::__api_fast_log_notify_low_space_by_id(log_access::log_id(l));
@@ -169,7 +170,7 @@ namespace bq {
                 BQ_LIKELY_IF(static_cast<uint8_t>(word & v) != 0 && size_seq.get_total() <= UINT32_MAX - sizeof(bq::log_head_fast_def))
                 {
                     const int32_t r = bq::fast_inline::write(log_access::buffer_id(l),
-                        bq::fast_inline::fast_meta_by_site_v { &site.v },
+                        meta,
                         static_cast<uint32_t>(size_seq.get_total()),
                         [&](uint8_t* p) { bq::impl::_do_log_args_fill<false>(p, size_seq, args...); });
                     BQ_UNLIKELY_IF(r > 0)

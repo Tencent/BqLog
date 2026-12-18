@@ -31,7 +31,6 @@ namespace bq {
         ~log_imp();
         bool init(const bq::string& name, const property_value& config, const bq::array<bq::string>& category_names);
         bool reset_config(const property_value& config);
-        void log(const log_entry_handle& handle);
 
         const bq::string& take_snapshot_string(const bq::string& time_zone_config);
         void release_snapshot_string();
@@ -129,7 +128,9 @@ namespace bq {
         void flush_appenders_cache();
         void flush_appenders_io();
         void clear();
-        void process_log_chunk(bq::log_entry_handle& read_handle, bool recovery_error = false);
+        void process_recovery_chunk(bq::log_entry_handle& read_handle, bool recovery_error);
+        bq_forceinline void log(const log_entry_handle& handle);
+        bq_forceinline void process_log_chunk(bq::log_entry_handle& read_handle, bool recovery_error = false);
 
         // Producers on different threads can commit out of clock order, so the consumer never lets time go back.
         bq_forceinline void keep_timestamp_monotonic(_log_entry_head_def& head)
@@ -173,7 +174,7 @@ namespace bq {
         bq::array<uint32_t> fast_level_words_; // sized once at init, so addresses handed to call sites stay valid
 
         bq::string last_config_;
-        bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>> fast_record_data_;
+        bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>> recovery_error_data_;
 #if defined(BQ_UNIT_TEST)
         bq::platform::atomic<bool> test_consumer_paused_ { false };
 

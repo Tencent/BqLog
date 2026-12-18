@@ -98,6 +98,8 @@ namespace bq {
 
         bool parse_thread_info_template(parse_file_context& context, const appender_file_base::read_with_cache_handle& data_handle);
 
+        uint32_t resolve_format_template(const log_entry_handle& handle, uint64_t format_template_hash);
+        uint32_t resolve_thread_info(const log_entry_handle& handle, uint64_t current_thread_id);
         void reset();
 
     private:

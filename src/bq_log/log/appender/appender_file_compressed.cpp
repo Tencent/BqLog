@@ -470,6 +470,122 @@ namespace bq {
         return bytes_len > 1 ? (bytes_len - 1) : bytes_len;
     }
 
+    uint32_t appender_file_compressed::resolve_format_template(const log_entry_handle& handle, uint64_t format_template_hash)
+    {
+        uint32_t format_template_idx = CACHE_EMPTY;
+        decltype(format_l2_)::insert_token format_insert_token;
+        const bool format_template_found = format_l2_.find(format_template_hash, format_template_idx, format_insert_token);
+        // write format template
+        if (!format_template_found) {
+            const auto format_data_len = handle.get_log_head().log_format_data_len;
+            const auto* format_data_ptr = handle.get_format_string_data();
+            constexpr size_t VLQ_MAX_SIZE = bq::log_utils::vlq::vlq_max_bytes_count<uint32_t>();
+            uint32_t fmt_size_calculated = 0;
+            bool success = true;
+            do {
+                size_t fmt_max_size = (fmt_size_calculated) ? (size_t)fmt_size_calculated : ((handle.get_log_head().log_format_str_type == (uint16_t)log_arg_type_enum::string_utf8_type ? format_data_len : ((size_t)(format_data_len * 3) >> 1) + 1)); // 1 additional byte for utf-mixed mark;
+                auto max_format_template_data_size = (uint32_t)(sizeof(uint8_t) + sizeof(uint8_t) + VLQ_MAX_SIZE + fmt_max_size); // level(1 byte), category_idx(VLQ), fmt
+
+                auto data_len_min_size = get_vlq_min_bytes_length_of_item_header(max_format_template_data_size);
+                auto prealloc_head_size = 1 + data_len_min_size;
+                auto write_handle = alloc_write_cache(max_format_template_data_size + prealloc_head_size);
+
+                // write format template body first to get the real length, then write header back.
+                uint32_t format_template_data_cursor = prealloc_head_size;
+
+                if (handle.get_log_head().log_format_str_type == (uint16_t)log_arg_type_enum::string_utf8_type) {
+                    write_handle.data()[format_template_data_cursor++] = (uint8_t)template_sub_type::format_template_utf8;
+                } else {
+                    write_handle.data()[format_template_data_cursor++] = (uint8_t)template_sub_type::format_template_utf16;
+                }
+                write_handle.data()[format_template_data_cursor++] = (uint8_t)handle.get_level();
+                format_template_data_cursor += (uint32_t)bq::log_utils::vlq::vlq_encode(handle.get_log_head().category_idx, write_handle.data() + format_template_data_cursor, VLQ_MAX_SIZE);
+                if (handle.get_log_head().log_format_str_type == (uint16_t)log_arg_type_enum::string_utf8_type) {
+                    fmt_size_calculated = format_data_len;
+                    memcpy(write_handle.data() + format_template_data_cursor, format_data_ptr, (size_t)format_data_len);
+                    format_template_data_cursor += format_data_len;
+                } else {
+                    fmt_size_calculated = bq::util::utf16_to_utf_mixed((const char16_t*)format_data_ptr, format_data_len >> 1, (char*)(uint8_t*)(write_handle.data() + format_template_data_cursor), ((format_data_len * 3) >> 1) + 1);
+                    format_template_data_cursor += fmt_size_calculated;
+                }
+
+                uint32_t real_total_len = format_template_data_cursor;
+                write_handle.reset_used_len(real_total_len);
+
+                // write back head
+                uint32_t real_body_len = real_total_len - prealloc_head_size;
+                uint32_t data_len_real_size = bq::log_utils::vlq::get_vlq_encode_length((uint64_t)real_body_len);
+                if (data_len_real_size != data_len_min_size) {
+                    if (data_len_real_size != 1 + data_len_min_size) {
+                        assert(success == true && "utf16 compress error");
+                        success = false;
+                        write_handle.reset_used_len(0);
+                        return_write_cache(write_handle);
+                        continue;
+                    }
+                    bq::log_utils::vlq::vlq_encode(real_body_len, write_handle.data(), data_len_real_size);
+                    *write_handle.data() |= (uint8_t)item_type::log_template;
+                } else {
+                    bq::log_utils::vlq::vlq_encode(real_body_len, write_handle.data() + 1, data_len_real_size);
+                    *write_handle.data() = (uint8_t)item_type::log_template;
+                }
+                return_write_cache(write_handle);
+                success = true;
+            } while (!success);
+
+            format_template_idx = current_format_template_max_index_;
+            format_l2_.insert(format_template_hash, format_template_idx, format_insert_token);
+            ++current_format_template_max_index_;
+        }
+        return format_template_idx;
+    }
+
+    uint32_t appender_file_compressed::resolve_thread_info(const log_entry_handle& handle, uint64_t current_thread_id)
+    {
+        uint32_t thread_info_idx = CACHE_EMPTY;
+        const uint32_t thread_l1_index = static_cast<uint32_t>(mix_cache_key(current_thread_id) >> 32) & (THREAD_L1_SIZE - 1);
+        if (thread_l1_[thread_l1_index].value != CACHE_EMPTY
+            && thread_l1_[thread_l1_index].key == current_thread_id) {
+            thread_info_idx = thread_l1_[thread_l1_index].value;
+        } else {
+            decltype(thread_l2_)::insert_token thread_insert_token;
+            const bool thread_info_found = thread_l2_.find(current_thread_id, thread_info_idx, thread_insert_token);
+            // write thread_info template
+            if (!thread_info_found) {
+                const auto& ext_info = handle.get_ext_head();
+                constexpr size_t VLQ_MAX_SIZE = bq::log_utils::vlq::vlq_max_bytes_count<decltype(current_thread_info_max_index_)>();
+                constexpr size_t VLQ_MAX_SIZE_64 = bq::log_utils::vlq::vlq_max_bytes_count<decltype(handle.get_log_head().log_thread_id)>();
+                auto max_thread_info_data_size = sizeof(uint8_t) + VLQ_MAX_SIZE + VLQ_MAX_SIZE_64 + ext_info.thread_name_len_;
+#ifndef NDEBUG
+                assert(max_thread_info_data_size < 64);
+#endif // !NDEBUG
+                auto data_len_min_size = bq::log_utils::vlq::get_vlq_encode_length((uint64_t)max_thread_info_data_size);
+                auto prealloc_head_size = 1 + data_len_min_size;
+                auto write_handle = alloc_write_cache(max_thread_info_data_size + prealloc_head_size);
+                assert(data_len_min_size == 1 && "thread info template size error");
+
+                uint32_t thread_info_data_cursor = prealloc_head_size;
+                write_handle.data()[thread_info_data_cursor++] = (uint32_t)template_sub_type::thread_info_template;
+                thread_info_data_cursor += (uint32_t)bq::log_utils::vlq::vlq_encode(current_thread_info_max_index_, write_handle.data() + thread_info_data_cursor, VLQ_MAX_SIZE);
+                thread_info_data_cursor += (uint32_t)bq::log_utils::vlq::vlq_encode(current_thread_id, write_handle.data() + thread_info_data_cursor, VLQ_MAX_SIZE_64);
+                memcpy(write_handle.data() + thread_info_data_cursor, (const uint8_t*)&ext_info + sizeof(_log_entry_ext_head_def), (size_t)ext_info.thread_name_len_);
+                thread_info_data_cursor += ext_info.thread_name_len_;
+                write_handle.reset_used_len(thread_info_data_cursor);
+                *(uint8_t*)write_handle.data() = (uint8_t)item_type::log_template;
+                uint32_t real_body_len = thread_info_data_cursor - prealloc_head_size;
+                auto real_body_len_size = bq::log_utils::vlq::vlq_encode(real_body_len, write_handle.data() + 1, 1);
+                assert(real_body_len_size == 1 && "thread info template size encoding error");
+                return_write_cache(write_handle);
+                thread_info_idx = current_thread_info_max_index_;
+                thread_l2_.insert(current_thread_id, thread_info_idx, thread_insert_token);
+                ++current_thread_info_max_index_;
+            }
+            thread_l1_[thread_l1_index].key = current_thread_id;
+            thread_l1_[thread_l1_index].value = thread_info_idx;
+        }
+        return thread_info_idx;
+    }
+
     bool appender_file_compressed::log_impl(const log_entry_handle& handle)
     {
         if (!appender_file_base::log_impl(handle)) {
@@ -496,68 +612,7 @@ namespace bq {
             && format_l1_[format_l1_index].key == format_template_hash) {
             format_template_idx = format_l1_[format_l1_index].value;
         } else {
-            decltype(format_l2_)::insert_token format_insert_token;
-            const bool format_template_found = format_l2_.find(format_template_hash, format_template_idx, format_insert_token);
-            // write format template
-            if (!format_template_found) {
-                constexpr size_t VLQ_MAX_SIZE = bq::log_utils::vlq::vlq_max_bytes_count<uint32_t>();
-                uint32_t fmt_size_calculated = 0;
-                bool success = true;
-                do {
-                    size_t fmt_max_size = (fmt_size_calculated) ? (size_t)fmt_size_calculated : ((handle.get_log_head().log_format_str_type == (uint16_t)log_arg_type_enum::string_utf8_type ? format_data_len : ((size_t)(format_data_len * 3) >> 1) + 1)); // 1 additional byte for utf-mixed mark;
-                    auto max_format_template_data_size = (uint32_t)(sizeof(uint8_t) + sizeof(uint8_t) + VLQ_MAX_SIZE + fmt_max_size); // level(1 byte), category_idx(VLQ), fmt
-
-                    auto data_len_min_size = get_vlq_min_bytes_length_of_item_header(max_format_template_data_size);
-                    auto prealloc_head_size = 1 + data_len_min_size;
-                    auto write_handle = alloc_write_cache(max_format_template_data_size + prealloc_head_size);
-
-                    // write format template body first to get the real length, then write header back.
-                    uint32_t format_template_data_cursor = prealloc_head_size;
-
-                    if (handle.get_log_head().log_format_str_type == (uint16_t)log_arg_type_enum::string_utf8_type) {
-                        write_handle.data()[format_template_data_cursor++] = (uint8_t)template_sub_type::format_template_utf8;
-                    } else {
-                        write_handle.data()[format_template_data_cursor++] = (uint8_t)template_sub_type::format_template_utf16;
-                    }
-                    write_handle.data()[format_template_data_cursor++] = (uint8_t)handle.get_level();
-                    format_template_data_cursor += (uint32_t)bq::log_utils::vlq::vlq_encode(handle.get_log_head().category_idx, write_handle.data() + format_template_data_cursor, VLQ_MAX_SIZE);
-                    if (handle.get_log_head().log_format_str_type == (uint16_t)log_arg_type_enum::string_utf8_type) {
-                        fmt_size_calculated = format_data_len;
-                        memcpy(write_handle.data() + format_template_data_cursor, format_data_ptr, (size_t)format_data_len);
-                        format_template_data_cursor += format_data_len;
-                    } else {
-                        fmt_size_calculated = bq::util::utf16_to_utf_mixed((const char16_t*)format_data_ptr, format_data_len >> 1, (char*)(uint8_t*)(write_handle.data() + format_template_data_cursor), ((format_data_len * 3) >> 1) + 1);
-                        format_template_data_cursor += fmt_size_calculated;
-                    }
-
-                    uint32_t real_total_len = format_template_data_cursor;
-                    write_handle.reset_used_len(real_total_len);
-
-                    // write back head
-                    uint32_t real_body_len = real_total_len - prealloc_head_size;
-                    uint32_t data_len_real_size = bq::log_utils::vlq::get_vlq_encode_length((uint64_t)real_body_len);
-                    if (data_len_real_size != data_len_min_size) {
-                        if (data_len_real_size != 1 + data_len_min_size) {
-                            assert(success == true && "utf16 compress error");
-                            success = false;
-                            write_handle.reset_used_len(0);
-                            return_write_cache(write_handle);
-                            continue;
-                        }
-                        bq::log_utils::vlq::vlq_encode(real_body_len, write_handle.data(), data_len_real_size);
-                        *write_handle.data() |= (uint8_t)item_type::log_template;
-                    } else {
-                        bq::log_utils::vlq::vlq_encode(real_body_len, write_handle.data() + 1, data_len_real_size);
-                        *write_handle.data() = (uint8_t)item_type::log_template;
-                    }
-                    return_write_cache(write_handle);
-                    success = true;
-                } while (!success);
-
-                format_template_idx = current_format_template_max_index_;
-                format_l2_.insert(format_template_hash, format_template_idx, format_insert_token);
-                ++current_format_template_max_index_;
-            }
+            format_template_idx = resolve_format_template(handle, format_template_hash);
             format_l1_[format_l1_index].key = format_template_hash;
             format_l1_[format_l1_index].value = format_template_idx;
         }
@@ -567,46 +622,7 @@ namespace bq {
         if (current_thread_id == last_thread_id_) {
             thread_info_idx = last_thread_info_idx_;
         } else {
-            const uint32_t thread_l1_index = static_cast<uint32_t>(mix_cache_key(current_thread_id) >> 32) & (THREAD_L1_SIZE - 1);
-            if (thread_l1_[thread_l1_index].value != CACHE_EMPTY
-                && thread_l1_[thread_l1_index].key == current_thread_id) {
-                thread_info_idx = thread_l1_[thread_l1_index].value;
-            } else {
-                decltype(thread_l2_)::insert_token thread_insert_token;
-                const bool thread_info_found = thread_l2_.find(current_thread_id, thread_info_idx, thread_insert_token);
-                // write thread_info template
-                if (!thread_info_found) {
-                    const auto& ext_info = handle.get_ext_head();
-                    constexpr size_t VLQ_MAX_SIZE = bq::log_utils::vlq::vlq_max_bytes_count<decltype(current_thread_info_max_index_)>();
-                    constexpr size_t VLQ_MAX_SIZE_64 = bq::log_utils::vlq::vlq_max_bytes_count<decltype(handle.get_log_head().log_thread_id)>();
-                    auto max_thread_info_data_size = sizeof(uint8_t) + VLQ_MAX_SIZE + VLQ_MAX_SIZE_64 + ext_info.thread_name_len_;
-#ifndef NDEBUG
-                    assert(max_thread_info_data_size < 64);
-#endif // !NDEBUG
-                    auto data_len_min_size = bq::log_utils::vlq::get_vlq_encode_length((uint64_t)max_thread_info_data_size);
-                    auto prealloc_head_size = 1 + data_len_min_size;
-                    auto write_handle = alloc_write_cache(max_thread_info_data_size + prealloc_head_size);
-                    assert(data_len_min_size == 1 && "thread info template size error");
-
-                    uint32_t thread_info_data_cursor = prealloc_head_size;
-                    write_handle.data()[thread_info_data_cursor++] = (uint32_t)template_sub_type::thread_info_template;
-                    thread_info_data_cursor += (uint32_t)bq::log_utils::vlq::vlq_encode(current_thread_info_max_index_, write_handle.data() + thread_info_data_cursor, VLQ_MAX_SIZE);
-                    thread_info_data_cursor += (uint32_t)bq::log_utils::vlq::vlq_encode(current_thread_id, write_handle.data() + thread_info_data_cursor, VLQ_MAX_SIZE_64);
-                    memcpy(write_handle.data() + thread_info_data_cursor, (const uint8_t*)&ext_info + sizeof(_log_entry_ext_head_def), (size_t)ext_info.thread_name_len_);
-                    thread_info_data_cursor += ext_info.thread_name_len_;
-                    write_handle.reset_used_len(thread_info_data_cursor);
-                    *(uint8_t*)write_handle.data() = (uint8_t)item_type::log_template;
-                    uint32_t real_body_len = thread_info_data_cursor - prealloc_head_size;
-                    auto real_body_len_size = bq::log_utils::vlq::vlq_encode(real_body_len, write_handle.data() + 1, 1);
-                    assert(real_body_len_size == 1 && "thread info template size encoding error");
-                    return_write_cache(write_handle);
-                    thread_info_idx = current_thread_info_max_index_;
-                    thread_l2_.insert(current_thread_id, thread_info_idx, thread_insert_token);
-                    ++current_thread_info_max_index_;
-                }
-                thread_l1_[thread_l1_index].key = current_thread_id;
-                thread_l1_[thread_l1_index].value = thread_info_idx;
-            }
+            thread_info_idx = resolve_thread_info(handle, current_thread_id);
             last_thread_id_ = current_thread_id;
             last_thread_info_idx_ = thread_info_idx;
         }
@@ -636,9 +652,11 @@ namespace bq {
             log_data_cursor += (uint32_t)bq::log_utils::vlq::vlq_encode(thread_info_idx, write_handle.data() + log_data_cursor, VLQ_MAX_SIZE);
 
             // write log params
-            log_data_cursor += is_fast_layout
-                ? write_compressed_args(handle.get_fast_args(), write_handle.data() + log_data_cursor)
-                : write_compressed_args(standard_args_cursor(handle.get_log_args_data(), raw_log_args_data_len), write_handle.data() + log_data_cursor);
+            if (raw_log_args_data_len != 0) {
+                log_data_cursor += is_fast_layout
+                    ? write_compressed_args(handle.get_fast_args(), write_handle.data() + log_data_cursor)
+                    : write_compressed_args(standard_args_cursor(handle.get_log_args_data(), raw_log_args_data_len), write_handle.data() + log_data_cursor);
+            }
             // write back head
             uint32_t real_total_len = log_data_cursor;
             write_handle.reset_used_len(real_total_len);

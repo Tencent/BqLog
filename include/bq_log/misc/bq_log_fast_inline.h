@@ -109,56 +109,15 @@ namespace bq {
             site_init_guard& operator=(const site_init_guard&) = delete;
         };
 
-        // The site is packed: under -Waddress-of-packed-member a member's address is only taken through the struct's
-        // own address plus its offset, which stays a byte pointer all the way to the cast helper.
         static_assert(offsetof(bq::_api_fast_log_site_handle, format_meta_addr) == 0, "fast log site ABI");
         static_assert(offsetof(bq::_api_fast_log_site_handle, buffer_id) == 8, "fast log site ABI");
         static_assert(offsetof(bq::_api_fast_log_site_handle, level_word) == 3 * sizeof(uint64_t) + sizeof(void*), "fast log site ABI");
 
-        template <typename ATOMIC>
-        bq_forceinline ATOMIC& site_field(const bq::_api_fast_log_site_handle& site, size_t offset)
+        // Use a byte offset to avoid taking the address of a packed member.
+        template <typename T>
+        bq_forceinline bq::platform::atomic<T>& site_field(const bq::_api_fast_log_site_handle& site, size_t offset)
         {
-            return bq::__bq_macro_force_cast_ignore_alignment_warning<ATOMIC>(reinterpret_cast<const char*>(&site) + offset);
-        }
-
-        // level_word is the publication field of a fast site: the other fields are stored before it, and the slow
-        // path reads them only after an acquire load of it returned the initialized value.
-        bq_forceinline const uint32_t* load_level_word_acquire(const bq::_api_fast_log_site_handle& site)
-        {
-            return site_field<bq::platform::atomic<const uint32_t*>>(site, offsetof(bq::_api_fast_log_site_handle, level_word)).load_acquire();
-        }
-
-        // The inline path reads the site relaxed (an acquire is an ldapr per call on ARM). On the 64-bit targets it runs
-        // on, the ring's store-release orders this read before the record is published, so the consumer still sees what
-        // the initializing thread wrote before the site. A field read too early shows its initial value, which fails.
-        bq_forceinline const uint32_t* load_level_word_relaxed(const bq::_api_fast_log_site_handle& site)
-        {
-            return site_field<bq::platform::atomic<const uint32_t*>>(site, offsetof(bq::_api_fast_log_site_handle, level_word)).load_relaxed();
-        }
-
-        bq_forceinline uint64_t load_meta_addr_relaxed(const bq::_api_fast_log_site_handle& site)
-        {
-            return site_field<bq::platform::atomic<uint64_t>>(site, offsetof(bq::_api_fast_log_site_handle, format_meta_addr)).load_relaxed();
-        }
-
-        bq_forceinline uint64_t load_buffer_id_relaxed(const bq::_api_fast_log_site_handle& site)
-        {
-            return site_field<bq::platform::atomic<uint64_t>>(site, offsetof(bq::_api_fast_log_site_handle, buffer_id)).load_relaxed();
-        }
-
-        bq_forceinline void store_level_word_release(bq::_api_fast_log_site_handle& site, const uint32_t* word)
-        {
-            site_field<bq::platform::atomic<const uint32_t*>>(site, offsetof(bq::_api_fast_log_site_handle, level_word)).store_release(word);
-        }
-
-        bq_forceinline void store_meta_addr_relaxed(bq::_api_fast_log_site_handle& site, uint64_t meta_addr)
-        {
-            site_field<bq::platform::atomic<uint64_t>>(site, offsetof(bq::_api_fast_log_site_handle, format_meta_addr)).store_relaxed(meta_addr);
-        }
-
-        bq_forceinline void store_buffer_id_relaxed(bq::_api_fast_log_site_handle& site, uint64_t buffer_id)
-        {
-            site_field<bq::platform::atomic<uint64_t>>(site, offsetof(bq::_api_fast_log_site_handle, buffer_id)).store_relaxed(buffer_id);
+            return bq::__bq_macro_force_cast_ignore_alignment_warning<bq::platform::atomic<T>>(reinterpret_cast<const char*>(&site) + offset);
         }
 
         typedef bq::platform::atomic_trivially_constructible<uint32_t> cursor;
@@ -166,11 +125,6 @@ namespace bq {
         bq_forceinline cursor& cursor_at(uint8_t* head, uint32_t offset)
         {
             return *reinterpret_cast<cursor*>(head + offset);
-        }
-
-        bq_forceinline void store_u32(uint8_t* address, uint32_t value)
-        {
-            memcpy(address, &value, sizeof(value));
         }
 
         inline void refresh_thread_slot()
@@ -185,42 +139,6 @@ namespace bq {
             }
             bq::api::__api_fast_log_bind_thread_state(&get_thread_slot().state_);
         }
-
-        // 0 written, 1 written and the consumer should be woken, -1 take the slow path
-        //
-        // META says where the record's meta address comes from: the macro path already holds it in a
-        // register (by value), the fast_info path reads it from the site only when the head is
-        // stored, which keeps fewer values live across the resync check.
-        struct fast_meta_by_value {
-            uint64_t addr;
-            bq_forceinline uint64_t get() const { return addr; }
-        };
-
-        // fast_info: the site publishes meta_addr | (enabled level mask) in one field, and the
-        // record head stores that raw value (the level bits survive; every consumer masks them off
-        // with fast_meta_addr_mask()). The field is read again here, at head store time, rather than
-        // reusing the load that gated the branch: the two reads of one atomic object must agree
-        // (read-read coherence), so the second load cannot observe an address different from the
-        // one the branch accepted.
-        struct fast_meta_by_site_v {
-            const uint64_t* v;
-            bq_forceinline uint64_t get() const
-            {
-                return BQ_PACK_ACCESS_BY_TYPE(*v, bq::platform::atomic<uint64_t>).load_relaxed();
-            }
-        };
-
-        // Like fast_meta_by_ptr, but holds the site instead of a pointer to one of its packed
-        // members: the macro's site is a packed struct, so &site.format_meta_addr warns under
-        // -Waddress-of-packed-member. Reading the field through the site pointer keeps the load
-        // late (at head store time) exactly as by_ptr does.
-        struct fast_meta_by_site {
-            const bq::_api_fast_log_site_handle* site;
-            bq_forceinline uint64_t get() const
-            {
-                return load_meta_addr_relaxed(*site);
-            }
-        };
 
         // 256 bytes ahead: hides taking a ring line back from the consumer's core, and requests the read cursor's
         // line before the half-full edge needs it.
@@ -251,8 +169,8 @@ namespace bq {
         // keeps the two flag bits of the record's first word free for every counter stored
         BQ_INLINE_CONSTEXPR uint64_t max_check_counter = bq::log_head_counter_flag - check_interval_ticks;
 
-        template <typename META, typename FILL>
-        bq_forceinline int32_t write(uint64_t buffer_id, const META& meta, uint32_t args_size, const FILL& fill)
+        template <typename FILL>
+        bq_forceinline int32_t write(uint64_t buffer_id, const bq::platform::atomic<uint64_t>& meta, uint32_t args_size, const FILL& fill)
         {
             typedef expected_layout l;
             thread_slot& slot = get_thread_slot();
@@ -307,7 +225,7 @@ namespace bq {
                 }
             }
             // a site read relaxed can still show its initial meta address
-            const uint64_t meta_addr = meta.get();
+            const uint64_t meta_addr = meta.load_relaxed();
             BQ_UNLIKELY_IF(meta_addr == 0)
             {
                 return -1;
@@ -331,6 +249,12 @@ namespace bq {
             {
                 BQ_LIKELY_IF(to_half >= used)
                 {
+#if !defined(BQ_X86)
+                    // Request the same cursor line only once on entry into the lookahead window.
+                    if (to_half < prefetch_ahead_blocks) {
+                        return 0;
+                    }
+#endif
                     bq::bq_prefetch_read(head + l::head_reading_cursor);
                     return 0;
                 }

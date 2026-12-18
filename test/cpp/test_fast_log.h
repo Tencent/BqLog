@@ -298,7 +298,7 @@ namespace bq {
                 }
                 const uint64_t after_ms = bq::platform::high_performance_epoch_ms();
                 bq::platform::fast_clock_thread_cache clock = {};
-                bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>> converted;
+                bq::_log_entry_head_def standard;
                 int32_t read = 0;
                 int32_t counters = 0;
                 int32_t in_time = 0;
@@ -313,7 +313,7 @@ namespace bq {
                     memcpy(&word, chunk.data_addr, sizeof(word));
                     counters += bq::log_head_base_def::is_counter(word) ? 1 : 0;
                     bq::log_entry_handle entry(chunk.data_addr, chunk.data_size);
-                    if (bq::log_record_reader::read(buffer, chunk.data_addr, chunk.data_size, converted, entry)) {
+                    if (bq::log_record_reader::read(buffer, standard, entry)) {
                         const uint64_t ms = entry.get_log_head().timestamp_epoch;
                         in_time += (ms + 2 >= before_ms && ms <= after_ms + 2) ? 1 : 0;
                     }
@@ -836,6 +836,7 @@ namespace bq {
                     bool found_recovery_error = false;
                     bool found_counter = false;
                     bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>> converted;
+                    bq::_log_entry_head_def standard;
                     for (int32_t i = 0; i < 64; ++i) {
                         auto chunk = buffer.read_chunk();
                         bq::scoped_log_buffer_handle<bq::log_buffer> guard(buffer, chunk);
@@ -843,8 +844,7 @@ namespace bq {
                             continue;
                         }
                         bq::log_entry_handle entry(chunk.data_addr, chunk.data_size);
-                        if (bq::log_record_reader::read(buffer, chunk.data_addr, chunk.data_size,
-                                converted, entry)) {
+                        if (bq::log_record_reader::read(buffer, standard, entry)) {
                             const bool valid = entry.validate()
                                 && entry.get_log_head().log_thread_id == thread_info.thread_id_
                                 && entry.get_ext_head().thread_name_len_ == thread_info.thread_name_len_
@@ -1005,7 +1005,7 @@ namespace bq {
                 uint32_t bad_record = 0;
                 uint32_t bad_owner = 0;
                 uint32_t oversize_count = 0;
-                bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>> converted;
+                bq::_log_entry_head_def standard;
                 const uint32_t expected = recovery_cross_lifetimes * recovery_cross_threads * recovery_cross_records;
                 uint32_t read_count = 0;
                 for (uint32_t i = 0; i < expected * 2 && read_count < expected; ++i) {
@@ -1019,7 +1019,7 @@ namespace bq {
                     uint64_t owner_thread_id = 0;
                     if (bq::log_record_reader::is_fast_record(chunk.data_addr, chunk.data_size)) {
                         bq::log_entry_handle entry(chunk.data_addr, chunk.data_size);
-                        if (!bq::log_record_reader::read(buffer, chunk.data_addr, chunk.data_size, converted, entry) || !entry.validate()) {
+                        if (!bq::log_record_reader::read(buffer, standard, entry) || !entry.validate()) {
                             ++bad_record;
                             continue;
                         }
