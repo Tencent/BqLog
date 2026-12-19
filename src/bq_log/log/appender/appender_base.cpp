@@ -33,12 +33,12 @@ namespace bq {
 
     void appender_base::set_enable(bool enable)
     {
-        appenders_enable = enable;
+        enabled_.store_relaxed(enable);
     }
 
     bool appender_base::get_enable()
     {
-        return appenders_enable;
+        return enabled_.load_relaxed();
     }
 
     void appender_base::clear()
@@ -111,7 +111,7 @@ namespace bq {
 
     bool appender_base::log_recovery_error(const log_entry_handle& handle)
     {
-        return appenders_enable && log_impl(handle);
+        return log_if_enabled(handle);
     }
 
     bool appender_base::set_basic_configs(const bq::property_value& config_obj)
@@ -128,7 +128,7 @@ namespace bq {
         }
 
         if (config_obj["enable"].is_bool()) {
-            appenders_enable = (bool)config_obj["enable"];
+            enabled_.store_relaxed(static_cast<bool>(config_obj["enable"]));
         }
 
         // config verification is already done in log_imp::add_appender

@@ -147,5 +147,103 @@ namespace bq {
             bq::log::set_console_buffer_enable(false);
             test_output(bq::log_level::info, "console test finished           \n");
         }
+
+        static uint64_t routed_log_id_ = 0;
+
+        void BQ_STDCALL test_log::capture_routed_console(uint64_t log_id, int32_t, bq::log_level, const char* content, int32_t length)
+        {
+            if (log_id == routed_log_id_) {
+                log_str.insert_batch(log_str.end(), content, static_cast<size_t>(length));
+                log_str += "\n";
+            }
+        }
+
+        void test_log::test_async_appender_routing(test_result& result)
+        {
+            const auto dir = TO_ABSOLUTE_PATH("async_route_test", 0);
+            bq::file_manager::remove_file_or_dir(dir);
+            const bq::string base = R"(
+                log.thread_mode=async
+                appenders_config.screen.type=console
+                appenders_config.disk.type=text_file
+                appenders_config.disk.file_name=async_route_test/output
+                appenders_config.disk.base_dir_type=0
+                appenders_config.disk.enable_rolling_log_file=false
+                appenders_config.disk.time_zone=UTC
+            )";
+            auto log = test_category_log::create_log("async_route", base + R"(
+                appenders_config.screen.time_zone=UTC
+                appenders_config.screen.levels=[warning,error]
+                appenders_config.disk.levels=[info,warning]
+                appenders_config.disk.categories_mask=[ModuleA]
+            )");
+            result.add_result(log.is_valid(), "create async routing log");
+            if (!log.is_valid()) {
+                return;
+            }
+            log_str.clear();
+            routed_log_id_ = log.get_id();
+            bq::log::register_console_callback(capture_routed_console);
+            log.info(log.cat.ModuleB, "neither");
+            log.force_flush();
+            log.warning(log.cat.ModuleA.SystemA, u"shared {}", 42);
+            log.warning(log.cat.ModuleB, "screen by category");
+            log.info(log.cat.ModuleA, "disk by level");
+            log.force_flush();
+
+            log.set_appender_enable("disk", false);
+            log.warning(log.cat.ModuleA, "disk muted");
+            log.force_flush();
+            log.set_appender_enable("disk", true);
+            log.set_appender_enable("screen", false);
+            log.warning(log.cat.ModuleA, "screen muted");
+            log.force_flush();
+            log.set_appender_enable("screen", true);
+
+            result.add_result(log.reset_config(base + R"(
+                appenders_config.screen.time_zone=UTC-0:30
+                appenders_config.screen.levels=[error]
+                appenders_config.disk.levels=[error]
+                appenders_config.disk.categories_mask=[ModuleB]
+            )"),
+                "reset async routing and time zones");
+            log.error(log.cat.ModuleA, "screen after reset");
+            BQ_LOG_FAST_ERROR(log, log.cat.ModuleB, "separate zones {}", 17);
+            log.force_flush();
+            const auto screen = log_str.split("\n");
+            const auto disk = bq::file_manager::read_all_text(dir + "/output_1.log").split("\n");
+            result.add_result(screen.size() == 5 && disk.size() == 4, "async screen and disk record counts");
+            if (screen.size() == 5 && disk.size() == 4) {
+                result.add_result(screen[0] == bq::string("[async_route]\t") + disk[0]
+                        && disk[0].end_with("[W]\t[ModuleA.SystemA]\tshared 42"),
+                    "identical layout apart from console prefix");
+                result.add_result(screen[1].end_with("screen by category") && disk[1].end_with("disk by level"), "async appender filters");
+                result.add_result(screen[2].end_with("disk muted") && disk[2].end_with("screen muted"), "runtime appender enable");
+                result.add_result(screen[3].end_with("screen after reset") && screen[4].begin_with("[async_route]\tUTC-0:30 ")
+                        && disk[3].begin_with("UTC0 ") && screen[4].end_with("[E]\t[ModuleB]\tseparate zones 17")
+                        && disk[3].end_with("[E]\t[ModuleB]\tseparate zones 17"),
+                    "reconfigured appenders keep their own time zones and categories");
+            }
+
+            bq::string many = "log.thread_mode=async\n";
+            for (int i = 0; i < 9; ++i) {
+                char config[128];
+                snprintf(config, sizeof(config), "appenders_config.out%d.type=console\nappenders_config.out%d.levels=[info]\n", i, i);
+                many += config;
+                if (i < 7) {
+                    continue;
+                }
+                result.add_result(log.reset_config(many), "replace active appenders");
+                log_str.clear();
+                log.info(log.cat.ModuleB, "fan out");
+                log.force_flush();
+                const auto outputs = log_str.split("\n");
+                result.add_result(outputs.size() == static_cast<size_t>(i + 1), "all console appenders receive the record");
+                for (const auto& output : outputs) {
+                    result.add_result(output == outputs[0] && output.end_with("[I]\t[ModuleB]\tfan out"), "identical console output after reset");
+                }
+            }
+            bq::log::unregister_console_callback(capture_routed_console);
+        }
     }
 }

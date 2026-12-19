@@ -128,6 +128,9 @@ namespace bq {
             void test_3(test_result& result, const test_category_log& log);
             void test_4(test_result& result, const test_category_log& log);
 
+            static void BQ_STDCALL capture_routed_console(uint64_t log_id, int32_t, bq::log_level, const char* content, int32_t length);
+            static void test_async_appender_routing(test_result& result);
+
         public:
             virtual test_result test() override
             {
@@ -164,6 +167,7 @@ namespace bq {
 
                 test_output_dynamic(bq::log_level::info, "[log test] phase 4 begin\n");
                 test_4(result, log_inst);
+                test_async_appender_routing(result);
                 return result;
             }
         };

@@ -302,14 +302,6 @@ namespace bq {
         return handle;
     }
 
-    void siso_ring_buffer::mark_persisted(const siso_ring_buffer::siso_buffer_batch_read_handle& handle)
-    {
-        // The recovery snapshot is what a restart resumes from. Advancing it per record, as soon
-        // as that record has been persisted, means a crash mid-batch replays at most the current
-        // record instead of the whole batch, without moving the reading_cursor the writer sees.
-        head_->rt_reading_cursor_cache_ = handle.current_cursor_;
-    }
-
     void siso_ring_buffer::return_batch_read_chunks(const siso_ring_buffer::siso_buffer_batch_read_handle& handle)
     {
 #if defined(BQ_LOG_BUFFER_DEBUG)

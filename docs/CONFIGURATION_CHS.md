@@ -113,6 +113,8 @@ snapshot.categories_mask=[ModuleA.SystemA.ClassA,ModuleB]
 - `text_file` → TextFileAppender
 - `compressed_file` → CompressedFileAppender
 
+同一条日志同时输出到 `console` 和 `text_file` 时，如果所有文本输出使用相同的时区，工作线程可以只格式化一次。这项优化适用于 `async` 和 `independent` 模式下的正常消费，要求 Appender 不超过八个且未启用快照。每个 Appender 仍独立应用过滤条件和启停开关。`compressed_file` 无需使用格式化后的文本。
+
 #### `appenders_config.xxx.enable`
 
 是否默认启用该 Appender，默认为 `true`。
@@ -167,7 +169,7 @@ appenders_config.appender_3.file_name=~/bqLog/compress_log
 
 #### 其他字段简要说明
 
-- `max_file_size`：单个文件最大字节数，超过则新建文件；`0` 表示不按大小切分。
+- `max_file_size` 设置文件轮转的字节阈值。已写入文件的字节数达到阈值后，下一条日志写入新文件。缓冲数据在实际写入时才计入，因此文件可能比阈值大。设为 `0` 可关闭按大小轮转。
 - `expire_time_seconds`：按秒数清理超时文件；`0` 关闭该功能。
 - `expire_time_days`：按天清理超时文件；`0` 关闭该功能。
 - `capacity_limit`：限制该 Appender 输出的文件的总大小，超过时按时间从旧文件开始删除。

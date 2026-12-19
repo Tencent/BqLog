@@ -29,6 +29,7 @@ namespace bq {
             result = result + test_find_brace_and_copy();
             result = result + test_find_brace_and_convert_u16();
             result = result + test_validate_thread_name_bound();
+            result = result + test_cached_prefix();
             result = result + test_throughput();
 
             return result;
@@ -78,6 +79,58 @@ namespace bq {
                 "a record whose thread name is one byte too long is rejected");
             result.add_result(!forged_record(255).validates(),
                 "a record whose thread name fills the whole length byte is rejected");
+            return result;
+        }
+
+        test_result test_layout::test_cached_prefix()
+        {
+            test_result result;
+            bq::layout cached;
+            bq::layout reference;
+            bq::time_zone zone("UTC");
+            bq::array<bq::string> categories;
+            categories.push_back("first");
+            categories.push_back("second");
+            const auto check = [&](uint64_t epoch, uint64_t thread_id, uint32_t category, log_level level, uint32_t length) {
+                const auto offset = static_cast<uint32_t>(sizeof(_log_entry_head_def) + bq::align_4(length));
+                std::vector<uint8_t> data(offset + sizeof(_log_entry_ext_head_def), 0);
+                log_entry_handle entry(data.data(), static_cast<uint32_t>(data.size()));
+                auto& head = entry.get_log_head();
+                head.log_format_str_type = static_cast<uint8_t>(log_arg_type_enum::string_utf8_type);
+                head.log_format_data_len = length;
+                head.ext_info_offset = offset;
+                head.timestamp_epoch = epoch;
+                head.log_thread_id = thread_id;
+                head.level = static_cast<uint8_t>(level);
+                head.category_idx = category;
+                memset(data.data() + sizeof(head), 'a' + static_cast<int>(category), length);
+                const auto expected = reference.do_layout(entry, zone, &categories);
+                const auto actual = cached.do_layout(entry, zone, &categories);
+                result.add_result(expected == layout::enum_layout_result::finished && actual == expected
+                        && cached.get_formated_str_len() == reference.get_formated_str_len()
+                        && memcmp(cached.get_formated_str(), reference.get_formated_str(), cached.get_formated_str_len()) == 0,
+                    "batched and standalone layouts match for each record");
+                cached.tidy_memory();
+                reference.tidy_memory();
+            };
+            cached.begin_batch(true);
+            check(1000, 1, 0, log_level::info, 12);
+            check(1000, 1, 0, log_level::warning, 6);
+            check(1000, 1, 0, log_level::warning, 11);
+            check(1000, 1, 1, log_level::warning, 8);
+            check(1000, 2, 1, log_level::warning, 5);
+            check(1001, 2, 1, log_level::warning, 4096);
+            check(1001, 2, 1, log_level::warning, 9);
+            cached.end_batch();
+            categories[1] = "reconfigured";
+            cached.begin_batch(true);
+            check(1001, 2, 1, log_level::warning, 3);
+            cached.begin_shared_entry();
+            check(1001, 2, 1, log_level::warning, 42);
+            // An interrupted console callback can leave a formatted entry behind for the next worker.
+            cached.begin_batch(false);
+            check(1001, 2, 1, log_level::warning, 11);
+            cached.end_batch();
             return result;
         }
 

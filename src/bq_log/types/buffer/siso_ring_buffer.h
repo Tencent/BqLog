@@ -251,7 +251,10 @@ namespace bq {
         /// has finished (the appender's mark_write_finished); the reading_cursor released to the
         /// writer still only moves when the whole batch is returned.
         /// </summary>
-        void mark_persisted(const siso_buffer_batch_read_handle& handle);
+        bq_forceinline void mark_persisted(const siso_buffer_batch_read_handle& handle)
+        {
+            head_->rt_reading_cursor_cache_ = handle.current_cursor_;
+        }
 
         /// <summary>
         /// Traverses all data written, invoking the provided callback for each chunk from the consumer thread.

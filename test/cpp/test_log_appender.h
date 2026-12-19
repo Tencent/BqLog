@@ -661,7 +661,7 @@ namespace bq {
                 }
             }
 
-            static void write_cleanup_test_file(const bq::string& relative_path)
+            static void write_8k_test_file(const bq::string& relative_path)
             {
                 char bytes[8192];
                 memset(bytes, 'o', sizeof(bytes));
@@ -669,6 +669,49 @@ namespace bq {
                 bq::file_manager::instance().truncate_file(handle, 0);
                 bq::file_manager::instance().write_file(handle, bytes, sizeof(bytes));
                 bq::file_manager::instance().flush_file(handle);
+            }
+
+            void do_file_size_rotation_test(test_result& result)
+            {
+                const bq::string dir = TO_ABSOLUTE_PATH("appender_size_test", 0);
+                bq::file_manager::remove_file_or_dir(dir);
+                bq::file_manager::create_directory(dir);
+                write_8k_test_file("appender_size_test/limit_1.log");
+
+                const bq::string config = "log.thread_mode=sync\n"
+                                          "appenders_config.f.type=text_file\n"
+                                          "appenders_config.f.levels=[all]\n"
+                                          "appenders_config.f.file_name=appender_size_test/limit\n"
+                                          "appenders_config.f.always_create_new_file=false\n"
+                                          "appenders_config.f.enable_rolling_log_file=false\n"
+                                          "appenders_config.f.max_file_size=";
+                bq::log log_obj = bq::log::create_log("file_size_rotation", config + "8192\n");
+                log_obj.info("first");
+                const uint64_t size = bq::file_manager::get_file_size(dir + "/limit_2.log");
+                result.add_result(size > 0 && bq::file_manager::get_file_size(dir + "/limit_1.log") == 8192,
+                    "a reopened file exactly at its size limit is skipped");
+                if (size == 0) {
+                    return;
+                }
+
+                char limit[32];
+                snprintf(limit, sizeof(limit), "%" PRIu64 "\n", size);
+                result.add_result(log_obj.reset_config(config + limit), "lower the limit to the size of the open file");
+                log_obj.info("second entry crosses the new limit");
+                const uint64_t third_size = bq::file_manager::get_file_size(dir + "/limit_3.log");
+                result.add_result(third_size >= size && bq::file_manager::get_file_size(dir + "/limit_2.log") == size
+                        && !bq::file_manager::is_file(dir + "/limit_4.log"),
+                    "a new limit applies immediately, and a flush leaves rotation to the next entry");
+
+                log_obj.info("third entry crosses the new limit");
+                const uint64_t fourth_size = bq::file_manager::get_file_size(dir + "/limit_4.log");
+                result.add_result(fourth_size >= size && bq::file_manager::get_file_size(dir + "/limit_3.log") == third_size,
+                    "the next entry rotates after a flush reaches the limit");
+                result.add_result(log_obj.reset_config(config + "0\n"), "remove the size limit from the open file");
+                log_obj.info("fourth entry");
+                result.add_result(bq::file_manager::get_file_size(dir + "/limit_4.log") > fourth_size
+                        && !bq::file_manager::is_file(dir + "/limit_5.log"),
+                    "removing the limit cancels pending size rotation");
             }
 
             // capacity_limit and expire_time clean only the files this appender wrote, which are "<file_name>_<index><ext>"
@@ -705,10 +748,10 @@ namespace bq {
                         other_files.push_back(dir + "/app_backup.log");
                     }
                     for (const bq::string& file : own_files) {
-                        write_cleanup_test_file(file);
+                        write_8k_test_file(file);
                     }
                     for (const bq::string& file : other_files) {
-                        write_cleanup_test_file(file);
+                        write_8k_test_file(file);
                     }
                     bool prepared = bq::file_manager::get_file_size(TO_ABSOLUTE_PATH(own_files[0], 0)) == 8192;
                     result.add_result(prepared, "the %s cleanup case starts with an 8KB file of the appender", cleanup.name);
@@ -2146,6 +2189,7 @@ namespace bq {
 #endif
                 do_binary_appender_test_with_enc(result);
                 do_appender_config_reject_test(result);
+                do_file_size_rotation_test(result);
                 do_file_cleanup_test(result);
                 do_decoder_malformed_file_test(result);
                 do_decoder_resync_test(result);

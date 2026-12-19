@@ -113,6 +113,8 @@ Specify Appender type:
 - `text_file` → TextFileAppender
 - `compressed_file` → CompressedFileAppender
 
+When one log sends a record to both `console` and `text_file`, the worker can format it once if all text outputs use the same time zone. This optimization applies to normal processing in `async` and `independent` modes with up to eight Appenders and snapshots disabled. Each Appender still applies its own filters and enable switch. A `compressed_file` output does not need the formatted text.
+
 #### `appenders_config.xxx.enable`
 
 Whether to enable this Appender by default, default is `true`.
@@ -167,7 +169,7 @@ If it is relative path, it is based on directory corresponding to `base_dir_type
 
 #### Other fields
 
-- `max_file_size`: Max bytes per single file, new file created if exceeded; `0` means not split by size.
+- `max_file_size` sets the rotation threshold in bytes. Once the bytes written to the file reach the threshold, the next record starts a new file. Buffered bytes count when written, so a file can exceed the threshold. Set it to `0` to disable size-based rotation.
 - `expire_time_seconds`: Clean up expired files by seconds; `0` disables this function.
 - `expire_time_days`: Clean up expired files by days; `0` disables this function.
 - `capacity_limit`: Limit total size of files output by this Appender, delete from oldest files by time when exceeded.

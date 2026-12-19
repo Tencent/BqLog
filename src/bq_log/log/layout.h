@@ -15,8 +15,7 @@
  *
  * This is text formatter of Bq log.
  *
- * Important!: do_layout use static members to storage format content.
- * So the function "do_layout" must not be called from different threads at the same time.
+ * A layout and its scratch buffer belong to one consumer at a time.
  */
 
 #include "bq_common/bq_common.h"
@@ -63,6 +62,27 @@ namespace bq {
 
         enum_layout_result do_layout(const bq::log_entry_handle& log_entry, time_zone& input_time_zone, const bq::array<bq::string>* categories_name_array_ptr);
 
+        // A worker can share its layout across logs. Only one log and time zone use it within a batch.
+        void begin_batch(bool reuse_prefix)
+        {
+            // A console callback may have terminated the previous worker before end_shared_entry.
+            entry_state_ = entry_state::standalone;
+            prefix_size_ = 0;
+            reuse_prefix_ = reuse_prefix;
+        }
+        void end_batch()
+        {
+            reuse_prefix_ = false;
+            prefix_size_ = 0;
+        }
+
+        void begin_shared_entry() { entry_state_ = entry_state::pending; }
+        void end_shared_entry()
+        {
+            entry_state_ = entry_state::standalone;
+            tidy_memory();
+        }
+
         inline const char* get_formated_str()
         {
             if (format_content.is_empty()) {
@@ -78,7 +98,11 @@ namespace bq {
 
         inline void tidy_memory()
         {
+            if (entry_state_ == entry_state::formatted) {
+                return;
+            }
             if (format_content.capacity() > 1024) {
+                prefix_size_ = 0;
                 format_content.clear();
                 format_content.set_capacity(1024, true);
             }
@@ -181,6 +205,18 @@ namespace bq {
         // todo: use bq::string instead, but need optimize performance
         bq::array<char> format_content;
         uint32_t format_content_cursor;
+        enum class entry_state : uint8_t {
+            standalone,
+            pending,
+            formatted,
+        };
+        entry_state entry_state_ = entry_state::standalone;
+        bool reuse_prefix_ = false;
+        uint8_t prefix_level_ = 0;
+        uint32_t level_offset_ = 0;
+        uint32_t prefix_size_ = 0;
+        uint32_t prefix_category_ = 0;
+        uint64_t prefix_epoch_ = 0;
         bq::hash_map<uint64_t, bq::string> thread_names_cache_;
         uint64_t last_thread_id_ = 0;
         bq::string last_thread_name_;

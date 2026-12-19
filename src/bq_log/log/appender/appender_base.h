@@ -54,7 +54,7 @@ namespace bq {
             if (categories_mask_array_.size() <= category_idx || categories_mask_array_[category_idx] == 0) {
                 return false;
             }
-            return log_level_bitmap_.have_level(handle.get_level()) && appenders_enable && log_impl(handle);
+            return log_level_bitmap_.have_level(handle.get_level()) && log_if_enabled(handle);
         }
         bool log_recovery_error(const log_entry_handle& handle);
 
@@ -74,6 +74,11 @@ namespace bq {
         }
 
     private:
+        bq_forceinline bool log_if_enabled(const log_entry_handle& handle)
+        {
+            return enabled_.load_relaxed() && log_impl(handle);
+        }
+
         // False means the config cannot produce a working appender, so init() fails.
         bool set_basic_configs(const bq::property_value& config_obj);
 
@@ -108,7 +113,7 @@ namespace bq {
         const log_imp* parent_log_;
         layout* layout_ptr_;
         appender_type type_;
-        bool appenders_enable = true;
+        bq::platform::atomic<bool> enabled_ { true };
         bq::array<bq::string> categories_mask_config_;
         bq::array_inline<uint8_t> categories_mask_array_;
 
