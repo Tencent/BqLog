@@ -646,6 +646,8 @@ jobs:
         if: ${{ matrix.asan.label != 'asan' || (matrix.runner.label == 'x86_64' && matrix.cc == 'clang' && matrix.cpp_ver == 17) || github.event.inputs.run_arm_tests == true || github.event.inputs.run_arm_tests == 'true' }}
         env:
           BQ_ENABLE_ASAN: ${{ matrix.asan.assan_switch }}
+          # The full GCC ASan stress workload on ARM64 exceeded the 300-minute test watchdog.
+          BQ_LOW_PERFORMANCE_TESTS: ${{ matrix.runner.label == 'arm64' && matrix.cc == 'gcc' && matrix.asan.label == 'asan' && 'true' || 'false' }}
         run: |
           cd build/test/linux
           chmod +x *.sh

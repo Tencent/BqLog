@@ -862,9 +862,13 @@ rJjndnUwweqNEHGPf1PuBCvmXa5GPzla03pN44/YhywCWtxsrAGF9ayamEOG
                 const double per_op_ms = static_cast<double>(bq::platform::high_performance_epoch_ms() - start_ms) / static_cast<double>(timing_rounds);
                 test_output_param(bq::log_level::info, "montgomery 2048-bit public operation: %.3f ms", per_op_ms);
 #if defined(NDEBUG)
-                // Release builds only. The bound separates Montgomery from schoolbook (10x slower) with room for
-                // noisy shared runners.
-                result.add_result(per_op_ms <= 2.0, "montgomery 2048-bit public operation within 2.0 ms (%.3f ms)", per_op_ms);
+#if defined(BQ_UNITE_TEST_LOW_PERFORMANCE_MODE)
+                // Emulated ARM runners need more headroom than native release builds.
+                constexpr double budget_ms = 8.0;
+#else
+                constexpr double budget_ms = 2.0;
+#endif
+                result.add_result(per_op_ms <= budget_ms, "montgomery 2048-bit public operation within %.1f ms (%.3f ms)", budget_ms, per_op_ms);
 #else
                 result.add_result(true, "montgomery 2048-bit public operation measured in a Debug build (%.3f ms, budget not applied)", per_op_ms);
 #endif
