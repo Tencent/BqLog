@@ -449,8 +449,16 @@ namespace bq {
                 assert((real_len_size == pre_len_size || (real_len_size + 1 == pre_len_size)) && "compressed log, utf16 arguments write error");
                 if (real_len_size + 1 == pre_len_size) {
                     out[log_data_cursor + real_len_size] = 0; // 0 placeholder, if the pre-estimated size is not accurate
+                    log_data_cursor += (pre_len_size + utf_mixed_len);
+                } else if (utf_mixed_len > 0 && out[log_data_cursor + pre_len_size] == 0) {
+                    // The decoder reads a leading 0 as the placeholder above, so a string that
+                    // itself starts with '\0' needs one too, or its first byte is swallowed.
+                    memmove(out + log_data_cursor + pre_len_size + 1, out + log_data_cursor + pre_len_size, utf_mixed_len);
+                    out[log_data_cursor + pre_len_size] = 0;
+                    log_data_cursor += (pre_len_size + utf_mixed_len + 1);
+                } else {
+                    log_data_cursor += (pre_len_size + utf_mixed_len);
                 }
-                log_data_cursor += (pre_len_size + utf_mixed_len);
                 args.skip_value(static_cast<uint32_t>(sizeof(uint32_t) + bq::align_4(str_len)));
             } break;
             default:

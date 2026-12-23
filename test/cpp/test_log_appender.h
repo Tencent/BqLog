@@ -2079,6 +2079,18 @@ namespace bq {
                 line = compressed_round_trip_line("utf16_placeholder", bq::u16string(wide_chars, 50));
                 result.add_result(line.end_with(bq::string("s=[") + expected_wide + "]"),
                     "compressed round trip: UTF-16 argument written with a placeholder byte decodes");
+
+                // The same leading '\0' in a UTF-16 argument: its UTF-mixed form starts with a
+                // 0 byte, which the decoder must not read as the placeholder above.
+                const char16_t utf16_leading_null[] = { u'\0', u'a', u'b', u'c' };
+                line = compressed_round_trip_line("utf16_leading_null", bq::u16string(utf16_leading_null, 4));
+                result.add_result(line.end_with(bracketed(leading_null, sizeof(leading_null))),
+                    "compressed round trip: UTF-16 argument starting with '\\0' keeps every byte (decoded %" PRIu64 " bytes)", static_cast<uint64_t>(line.size()));
+
+                const char16_t utf16_only_null[] = { u'\0' };
+                line = compressed_round_trip_line("utf16_only_null", bq::u16string(utf16_only_null, 1));
+                result.add_result(line.end_with(bracketed(only_null, sizeof(only_null))),
+                    "compressed round trip: UTF-16 argument \"\\0\" keeps its byte (decoded %" PRIu64 " bytes)", static_cast<uint64_t>(line.size()));
             }
 
             // parse_exist_log_file decides whether an existing file can be appended to. A log entry item whose
