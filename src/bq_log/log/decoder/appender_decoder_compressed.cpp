@@ -458,7 +458,7 @@ bq::appender_decode_result bq::appender_decoder_compressed::parse_log_entry(cons
                 return bq::appender_decode_result::failed_decode_error;
             }
             cursor += vlq_decode_length_tmp;
-            if (mixed_len > read_handle.len() - cursor || (mixed_len && !read_handle.data()[cursor] && static_cast<size_t>(mixed_len) + 1 > read_handle.len() - cursor)) {
+            if (mixed_len > read_handle.len() - cursor) {
                 bq::util::log_device_console(bq::log_level::error, "decode compressed log file failed : param utf8 string length overflow log entry data item length :%" PRIu32, mixed_len);
                 return bq::appender_decode_result::failed_decode_error;
             }
@@ -470,7 +470,9 @@ bq::appender_decode_result bq::appender_decoder_compressed::parse_log_entry(cons
 
             size_t max_utf8_str_len = (mixed_len << 1);
             raw_data_.fill_uninitialized(max_utf8_str_len);
-            bool has_place_holder = mixed_len && !read_handle.data()[cursor];
+            // A placeholder needs one byte beyond the string; exactly mixed_len bytes left
+            // means the leading 0 is the string itself (files written before the writer fix).
+            bool has_place_holder = mixed_len && !read_handle.data()[cursor] && (read_handle.len() - cursor > mixed_len);
             const uint8_t* str_begin_pos = has_place_holder ? (const uint8_t*)(read_handle.data() + cursor + 1) : (const uint8_t*)(read_handle.data() + cursor);
             uint32_t utf8_len = bq::util::utf_mixed_to_utf8(reinterpret_cast<const char*>(str_begin_pos), static_cast<uint32_t>(mixed_len), reinterpret_cast<char*>(static_cast<uint8_t*>(raw_data_.begin())) + raw_cursor, static_cast<uint32_t>(max_utf8_str_len));
             auto aligned_utf8_len = bq::align_4(utf8_len);
