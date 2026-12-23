@@ -298,6 +298,70 @@ namespace bq {
                 }
             }
 
+            // Recovery must keep unread chunks whose cursor range straddles the
+            // uint32 wrap point (cursors advance one step per 8 bytes, so a
+            // long-lived HP block wraps after 32 GiB). The head cursors are
+            // shifted by a multiple of the block count, which keeps every chunk
+            // at the same ring position while moving the unread range across
+            // UINT32_MAX, exactly as a crash at that point would leave it.
+            void do_cursor_wrap_recovery_test(test_result& result)
+            {
+                const uint32_t memory_size = bq::siso_ring_buffer::calculate_min_size_of_memory(4096);
+                bq::array<uint8_t> memory;
+                memory.fill_uninitialized(memory_size + BQ_CACHE_LINE_SIZE);
+                uint8_t* aligned = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(&memory[0]) + BQ_CACHE_LINE_SIZE - 1) & ~(static_cast<uintptr_t>(BQ_CACHE_LINE_SIZE) - 1));
+                bq::siso_ring_buffer ring(aligned, memory_size, false);
+                const uint32_t block_count = ring.get_total_blocks_count();
+                // 24-byte chunks take 4 blocks each (8-byte chunk head included)
+                auto write_chunk = [&ring, &result](uint8_t fill) {
+                    auto handle = ring.alloc_write_chunk(24);
+                    result.add_result(handle.result == enum_buffer_result_code::success, "cursor wrap recovery: write alloc");
+                    if (handle.result == enum_buffer_result_code::success) {
+                        memset(handle.data_addr, fill, 24);
+                        ring.commit_write_chunk(handle);
+                    }
+                };
+                // advance the reading cursor to block_count - 16
+                for (uint32_t i = 0; i < (block_count - 16) / 4; ++i) {
+                    write_chunk(0xA0);
+                }
+                auto batch = ring.batch_read();
+                while (batch.has_next()) {
+                    batch.next();
+                }
+                ring.return_batch_read_chunks(batch);
+                // six unread chunks: the unread range is [block_count - 16, block_count + 8)
+                for (uint8_t i = 0; i < 6; ++i) {
+                    write_chunk(static_cast<uint8_t>(0xB0 + i));
+                }
+                // shift both snapshot cursors by 2^32 - block_count: the reading
+                // cursor lands at UINT32_MAX - 15 and the writing cursor wraps to 8.
+                // head layout: rt_reading_cursor_cache_ follows the block count cache
+                // in the first cache line, wt_writing_cursor_cache_ follows
+                // wt_reading_cursor_cache_ in the second.
+                uint32_t& rt_reading = *reinterpret_cast<uint32_t*>(aligned + sizeof(uint32_t));
+                uint32_t& wt_writing = *reinterpret_cast<uint32_t*>(aligned + BQ_CACHE_LINE_SIZE + sizeof(uint32_t));
+                const uint32_t shift = static_cast<uint32_t>(0 - block_count);
+                rt_reading += shift;
+                wt_writing += shift;
+                result.add_result(rt_reading > wt_writing, "cursor wrap recovery: unread range straddles wrap");
+                bq::siso_ring_buffer recovered(aligned, memory_size, true);
+                result.add_result(recovered.get_memory_map_buffer_state() == bq::memory_map_buffer_state::recover_from_memory_map,
+                    "cursor wrap recovery: recovered instead of reinitialized");
+                for (uint8_t i = 0; i < 6; ++i) {
+                    auto handle = recovered.read_chunk();
+                    bq::scoped_log_buffer_handle<siso_ring_buffer> scoped(recovered, handle);
+                    result.add_result(handle.result == enum_buffer_result_code::success
+                            && handle.data_size == 24
+                            && handle.data_addr[0] == static_cast<uint8_t>(0xB0 + i)
+                            && handle.data_addr[23] == static_cast<uint8_t>(0xB0 + i),
+                        "cursor wrap recovery: chunk %" PRIu32 " intact", static_cast<uint32_t>(i));
+                }
+                auto handle = recovered.read_chunk();
+                bq::scoped_log_buffer_handle<siso_ring_buffer> scoped(recovered, handle);
+                result.add_result(handle.result == enum_buffer_result_code::err_empty_log_buffer, "cursor wrap recovery: empty after tail");
+            }
+
         public:
             virtual test_result test() override
             {
@@ -317,6 +381,7 @@ namespace bq {
 
                 do_traverse_test(result);
                 do_low_space_edge_test(result);
+                do_cursor_wrap_recovery_test(result);
                 return result;
             }
         };
