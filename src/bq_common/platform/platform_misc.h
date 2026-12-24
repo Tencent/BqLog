@@ -215,6 +215,8 @@ namespace bq {
                 none = 0,
                 enospc_on_open, // open_file() returns ENOSPC / ERROR_DISK_FULL
                 enospc_on_write, // write_file() returns ENOSPC and writes zero bytes
+                edquot_on_open, // directory probe returns EDQUOT
+                eacces_on_open, // directory probe returns EACCES
             };
             void set_fault(fault_kind kind);
             fault_kind get_fault();

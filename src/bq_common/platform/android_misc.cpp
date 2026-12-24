@@ -11,8 +11,11 @@
 
 #include "bq_common/platform/android_misc.h"
 #if defined(BQ_ANDROID)
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <jni.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -92,90 +95,137 @@ namespace bq {
             return context_inst_atomic.load();
         }
 
-        static bool can_write_to_dir(bq::string path)
+        static bq::platform::atomic_trivially_constructible<uint32_t> android_dir_probe_seq_;
+
+#if defined(BQ_UNIT_TEST)
+        static int32_t injected_probe_errno(const char* path)
         {
-            bq::string test_path = path + "/bq_test_dir";
-            if (bq::platform::make_dir(test_path.c_str()) != 0) {
+            if (!test_inject::path_matches_filter(path)) {
+                return 0;
+            }
+            switch (test_inject::get_fault()) {
+            case test_inject::fault_kind::enospc_on_open:
+                return ENOSPC;
+            case test_inject::fault_kind::edquot_on_open:
+                return EDQUOT;
+            case test_inject::fault_kind::eacces_on_open:
+                return EACCES;
+            default:
+                return 0;
+            }
+        }
+#endif
+
+        // VFS checks path, mount state, DAC and SELinux before allocating blocks/inodes,
+        // so ENOSPC/EDQUOT still proves write permission on our own directory.
+        static bool can_write_to_dir(const bq::string& path)
+        {
+            if (path.is_empty()) {
                 return false;
             }
-            int32_t index = bq::util::rand() % 1000000;
-            char name[128] = { 0 };
-            sprintf(name, "/test_%" PRId32 ".txt", index);
-            bq::string test_file_name = test_path + name;
-            FILE* test_f = fopen(test_file_name.c_str(), "a");
-            if (!test_f)
-                return false;
-            if (fclose(test_f) != 0)
-                return false;
-            if (bq::platform::remove_dir_or_file(test_file_name.c_str()) != 0)
-                return false;
-            if (bq::platform::remove_dir_or_file(test_path.c_str()) != 0)
-                return false;
-            return true;
+#if defined(BQ_UNIT_TEST)
+            const int32_t inj_dir_err = bq::platform::is_dir(path.c_str()) ? 0 : injected_probe_errno(path.c_str());
+            const int32_t dir_err = (inj_dir_err != 0) ? inj_dir_err : bq::platform::make_dir(path.c_str());
+#else
+            const int32_t dir_err = bq::platform::make_dir(path.c_str());
+#endif
+            if (dir_err != 0) {
+                return dir_err == ENOSPC || dir_err == EDQUOT;
+            }
+
+            const int32_t pid = static_cast<int32_t>(getpid());
+            const char* sep = path.end_with("/") ? "" : "/";
+            for (uint32_t attempt = 0U; attempt < 4U; ++attempt) {
+                char probe_name[64];
+                snprintf(probe_name, sizeof(probe_name), "%s.bq_probe_%" PRId32 "_%" PRIu32,
+                    sep, pid, android_dir_probe_seq_.add_fetch_relaxed(1U));
+                const bq::string probe_path = path + probe_name;
+#if defined(BQ_UNIT_TEST)
+                const int32_t inj_err = injected_probe_errno(probe_path.c_str());
+                if (inj_err != 0) {
+                    return inj_err == ENOSPC || inj_err == EDQUOT;
+                }
+#endif
+                int fd = -1;
+                do {
+                    // Direct ::open avoids common_global_vars members declared after base_dir_init_inst_.
+                    fd = ::open(probe_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
+                } while (fd < 0 && errno == EINTR);
+                if (fd >= 0) {
+                    ::close(fd);
+                    (void)::unlink(probe_path.c_str());
+                    return true;
+                }
+                if (errno == EEXIST) {
+                    continue;
+                }
+                return errno == ENOSPC || errno == EDQUOT;
+            }
+            return false;
         }
 
-#ifndef BQ_UNIT_TEST
+        static bq::string build_android_internal_files_dir(uint32_t user_id, const bq::string& package_name)
+        {
+            char prefix[48];
+            snprintf(prefix, sizeof(prefix), "/data/user/%" PRIu32 "/", user_id);
+            return bq::string(prefix) + package_name + "/files";
+        }
+
+        static bq::string build_android_external_files_dir(uint32_t user_id, const bq::string& package_name)
+        {
+            char prefix[64];
+            snprintf(prefix, sizeof(prefix), "/storage/emulated/%" PRIu32 "/Android/data/", user_id);
+            return bq::string(prefix) + package_name + "/files";
+        }
+
         static bool is_valid_pkg(const bq::string& name)
         {
-            size_t n = name.size();
-            if (n == 0 || n > 255) {
-                return false;
-            }
-            char c0 = name[0];
-            if (!(c0 >= 'a' && c0 <= 'z')) {
+            if (name.is_empty() || name.size() > 255) {
                 return false;
             }
             bool has_dot = false;
-            for (size_t i = 0; i < n; ++i) {
-                char c = name[i];
-                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.')) {
+            bool seg_start = true;
+            for (const char c : name) {
+                const bool is_alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                if (seg_start) {
+                    if (!is_alpha) {
+                        return false;
+                    }
+                    seg_start = false;
+                } else if (c == '.') {
+                    has_dot = true;
+                    seg_start = true;
+                } else if (!is_alpha && !(c >= '0' && c <= '9') && c != '_') {
                     return false;
                 }
-                if (c == '.') {
-                    has_dot = true;
-                }
             }
-            if (!has_dot) {
-                return false;
-            }
-            if (name.find("..") != bq::string::npos) {
-                return false;
-            }
-            return true;
+            return has_dot && !seg_start;
         }
 
-        static bool try_parse_line_for_pkg(const bq::string& line, bq::string& out_pkg)
+        static bool try_parse_line_for_pkg_with_probe(const bq::string& line, uint32_t user_id, bool (*probe_fn)(const bq::string&), bq::string& out_pkg)
         {
-            const char* needle = "/base.apk";
-            size_t pos_base = line.find(needle);
-            if (pos_base == bq::string::npos || pos_base == 0) {
+            const size_t pos_base = line.find("/base.apk");
+            const size_t first_slash = line.find("/");
+            if (pos_base == bq::string::npos || first_slash == bq::string::npos || first_slash >= pos_base) {
                 return false;
             }
-            auto segments = line.split("/");
+            auto segments = line.substr(first_slash, pos_base - first_slash).split("/");
             for (size_t i = segments.size(); i > 0; --i) {
-                const auto& seg = segments[i - 1];
-                bq::string candidate_name;
-                for (const auto c : seg) {
-                    if ((c >= 'a' && c <= 'z')
-                        || (c >= '0' && c <= '9')
-                        || c == '.') {
-                        candidate_name.push_back(c);
+                bq::string candidate;
+                for (const char c : segments[i - 1]) {
+                    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.') {
+                        candidate.push_back(c);
                     } else {
                         break;
                     }
                 }
-                if (!is_valid_pkg(candidate_name)) {
-                    continue;
-                }
-                bq::string test_dir = bq::string("/data/user/0/") + candidate_name + "/files";
-                if (can_write_to_dir(test_dir)) {
-                    out_pkg = candidate_name;
+                if (is_valid_pkg(candidate) && probe_fn(build_android_internal_files_dir(user_id, candidate))) {
+                    out_pkg = candidate;
                     return true;
                 }
             }
             return false;
         }
-#endif
 
         /**
          * Try to analyze "Internal files dir" and "External files dir" without
@@ -193,44 +243,45 @@ namespace bq {
             set_base_dir_0(&tmp[0]);
             set_base_dir_1(&tmp[0]);
 #else
+            const uint32_t user_id = static_cast<uint32_t>(getuid()) / 100000U;
             bq::string package_name;
-            bq::string maps_str;
             // Derive the package name from /proc/self/maps first. This is more reliable than using /proc/self/cmdline,
             // because cmdline reflects the (possibly customized) process name and may not match the real applicationId.
             FILE* fp_maps = fopen("/proc/self/maps", "re");
             if (!fp_maps) {
                 bq::util::log_device_console(bq::log_level::warning, "failed to load /proc/self/maps");
-            }
-            char buf_maps[4096];
-            bq::string line;
-            bool found = false;
-            while (!found) {
-                size_t n = fread(buf_maps, 1, sizeof(buf_maps), fp_maps);
-                if (n == 0) {
-                    if (line.size() > 0) {
-                        if (try_parse_line_for_pkg(line, package_name)) {
-                            found = true;
-                        }
-                    }
-                    break;
-                }
-
-                for (size_t i = 0; i < n; ++i) {
-                    char c = buf_maps[i];
-                    if (c == '\n') {
+            } else {
+                char buf_maps[4096];
+                bq::string line;
+                bool found = false;
+                while (!found) {
+                    size_t n = fread(buf_maps, 1, sizeof(buf_maps), fp_maps);
+                    if (n == 0) {
                         if (line.size() > 0) {
-                            if (try_parse_line_for_pkg(line, package_name)) {
+                            if (try_parse_line_for_pkg_with_probe(line, user_id, &can_write_to_dir, package_name)) {
                                 found = true;
-                                break;
                             }
                         }
-                        line.clear();
-                    } else {
-                        line.push_back(c);
+                        break;
+                    }
+
+                    for (size_t i = 0; i < n; ++i) {
+                        char c = buf_maps[i];
+                        if (c == '\n') {
+                            if (line.size() > 0) {
+                                if (try_parse_line_for_pkg_with_probe(line, user_id, &can_write_to_dir, package_name)) {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            line.clear();
+                        } else {
+                            line.push_back(c);
+                        }
                     }
                 }
+                fclose(fp_maps);
             }
-            fclose(fp_maps);
 
             // If we cannot locate a plausible base.apk entry in maps, we fall back to cmdline. However, for a process
             // with a fully custom process name (e.g. android:process="com.other.proc"), that fallback will fail to
@@ -262,16 +313,19 @@ namespace bq {
                 if (colon_pos != bq::string::npos) {
                     package_name = package_name.substr(0, colon_pos);
                 }
+                if (package_name.is_empty()) {
+                    return;
+                }
             }
 
             bq::util::log_device_console(bq::log_level::info, "Android package name detected:%s", package_name.c_str());
-            bq::string base_dir0_candidate = bq::string("/data/user/0/") + package_name + "/files";
+            bq::string base_dir0_candidate = build_android_internal_files_dir(user_id, package_name);
             bool can_write_0 = can_write_to_dir(base_dir0_candidate);
-            bq::string base_dir1_candidate = bq::string("/storage/emulated/0/Android/data/") + package_name + "/files";
+            bq::string base_dir1_candidate = build_android_external_files_dir(user_id, package_name);
             bool can_write_1 = can_write_to_dir(base_dir1_candidate);
 
-            bq::util::log_device_console(bq::log_level::info, "Android internal dir detected by native:%s, can write:%" PRId32, base_dir0_candidate.c_str(), can_write_0);
-            bq::util::log_device_console(bq::log_level::info, "Android external dir detected by native:%s, can write:%" PRId32, base_dir1_candidate.c_str(), can_write_1);
+            bq::util::log_device_console(bq::log_level::info, "Android internal dir detected by native:%s, can write:%" PRId32, base_dir0_candidate.c_str(), static_cast<int32_t>(can_write_0));
+            bq::util::log_device_console(bq::log_level::info, "Android external dir detected by native:%s, can write:%" PRId32, base_dir1_candidate.c_str(), static_cast<int32_t>(can_write_1));
 
             if (can_write_0) {
                 set_base_dir_0(base_dir0_candidate);
@@ -773,6 +827,33 @@ namespace bq {
             out_str_ptr = stack_trace_str_ref.begin();
             out_char_count = (uint32_t)stack_trace_str_ref.size();
         }
+
+#if defined(BQ_UNIT_TEST)
+        bool android_test_can_write_to_dir(const bq::string& path)
+        {
+            return can_write_to_dir(path);
+        }
+
+        bool android_test_is_valid_pkg(const bq::string& name)
+        {
+            return is_valid_pkg(name);
+        }
+
+        bq::string android_test_build_internal_files_dir(uint32_t user_id, const bq::string& package_name)
+        {
+            return build_android_internal_files_dir(user_id, package_name);
+        }
+
+        bq::string android_test_build_external_files_dir(uint32_t user_id, const bq::string& package_name)
+        {
+            return build_android_external_files_dir(user_id, package_name);
+        }
+
+        bool android_test_try_parse_line_for_pkg(const bq::string& line, uint32_t user_id, bool (*probe_fn)(const bq::string&), bq::string& out_pkg)
+        {
+            return try_parse_line_for_pkg_with_probe(line, user_id, probe_fn, out_pkg);
+        }
+#endif
     }
 }
 #endif
