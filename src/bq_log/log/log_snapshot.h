@@ -42,6 +42,11 @@ namespace bq {
             return (bool)snapshot_buffer_;
         }
 
+        log_level_bitmap get_log_level_bitmap() const
+        {
+            return is_enable() ? log_level_bitmap_ : log_level_bitmap();
+        }
+
     private:
         uint32_t buffer_size_;
         siso_ring_buffer* snapshot_buffer_;

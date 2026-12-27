@@ -493,6 +493,8 @@ namespace bq {
                 result.add_result(snapshot_log.take_snapshot("gmt") == snapshot, "snapshot test 1");
                 snapshot_log.info(snapshot_log.cat.ModuleA.SystemA, "AAAA");
                 result.add_result(snapshot_log.take_snapshot("gmt") == snapshot, "snapshot test 2");
+                snapshot_log.info(snapshot_log.cat.ModuleA.SystemA.ClassA, "snapshot only");
+                result.add_result(snapshot_log.take_snapshot("gmt").end_with("snapshot only\n"), "snapshot accepts info below the appender level");
                 snapshot_log.error(snapshot_log.cat.ModuleA.SystemA.ClassA, "AAAA");
                 auto new_snapshot1 = snapshot_log.take_snapshot("gmt");
                 result.add_result(new_snapshot1 != snapshot && new_snapshot1.end_with("AAAA\n"), "snapshot test 3");
@@ -513,6 +515,14 @@ namespace bq {
                 result.add_result(new_snapshot2.begin_with(new_snapshot1), "snapshot test 4");
                 result.add_result(new_snapshot2.find("BBBB") != bq::string::npos, "snapshot test 5");
                 result.add_result(new_snapshot2.find("CCCC") > new_snapshot2.find("BBBB"), "snapshot test 6");
+
+                const char* appender = "appenders_config.ConsoleAppender.type=console\nappenders_config.ConsoleAppender.levels=[error,fatal]\n";
+                snapshot_log.reset_config(bq::string(appender) + "snapshot.buffer_size=100000\nsnapshot.levels=[warning]\n");
+                result.add_result(!snapshot_log.info("filtered"), "snapshot drops the old level after reset");
+                BQ_LOG_FAST_WARNING(snapshot_log, "snapshot warning {}", 42);
+                result.add_result(snapshot_log.take_snapshot("gmt").end_with("snapshot warning 42\n"), "fast log uses the updated snapshot level");
+                snapshot_log.reset_config(appender);
+                result.add_result(!snapshot_log.warning("filtered"), "disabling the snapshot removes its levels");
             }
         }
     }

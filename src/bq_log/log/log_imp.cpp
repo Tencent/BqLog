@@ -227,7 +227,6 @@ namespace bq {
                     return false;
                 }
             }
-            refresh_merged_log_level_bitmap();
         }
 
         // init snapshot
@@ -235,6 +234,7 @@ namespace bq {
             const auto& snapshot_config = config["snapshot"];
             snapshot_ = new log_snapshot(this, snapshot_config);
         }
+        refresh_merged_log_level_bitmap();
         worker_.init(thread_mode_, this);
         if (log_config["worker_interval_ms"].is_integral()) {
             // independent: this log's own worker; async: the public worker shared by all async logs
@@ -328,15 +328,14 @@ namespace bq {
             if (recover_status_ == recover_status_enum::in_recovering) {
                 recovery_appenders_need_begin_ = recovery_appenders_.size() != appenders_list_.size();
             }
-            refresh_merged_log_level_bitmap();
             if (!all_appenders_created) {
+                refresh_merged_log_level_bitmap();
                 return false;
             }
         }
         // init categories mask
         {
             bq::log_utils::get_categories_mask_by_config(categories_name_array_, log_config["categories_mask"], categories_mask_array_);
-            refresh_fast_level_words();
         }
 
         // init snapshot
@@ -344,6 +343,7 @@ namespace bq {
             const auto& snapshot_config = config["snapshot"];
             snapshot_->reset_config(snapshot_config);
         }
+        refresh_merged_log_level_bitmap();
         return true;
     }
 
@@ -552,7 +552,7 @@ namespace bq {
 
     void log_imp::refresh_merged_log_level_bitmap()
     {
-        log_level_bitmap tmp;
+        log_level_bitmap tmp = snapshot_->get_log_level_bitmap();
         uint32_t& bitmap_value = *tmp.get_bitmap_ptr();
         for (decltype(appenders_list_)::size_type i = 0; i < appenders_list_.size(); ++i) {
             uint32_t bitmap = *(appenders_list_[i]->get_log_level_bitmap().get_bitmap_ptr());
