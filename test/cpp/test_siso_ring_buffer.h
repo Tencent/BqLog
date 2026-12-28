@@ -335,16 +335,10 @@ namespace bq {
                     write_chunk(static_cast<uint8_t>(0xB0 + i));
                 }
                 // shift both snapshot cursors by 2^32 - block_count: the reading
-                // cursor lands at UINT32_MAX - 15 and the writing cursor wraps to 8.
-                // head layout: rt_reading_cursor_cache_ follows the block count cache
-                // in the first cache line, wt_writing_cursor_cache_ follows
-                // wt_reading_cursor_cache_ in the second.
-                uint32_t& rt_reading = *reinterpret_cast<uint32_t*>(aligned + sizeof(uint32_t));
-                uint32_t& wt_writing = *reinterpret_cast<uint32_t*>(aligned + BQ_CACHE_LINE_SIZE + sizeof(uint32_t));
-                const uint32_t shift = static_cast<uint32_t>(0 - block_count);
-                rt_reading += shift;
-                wt_writing += shift;
-                result.add_result(rt_reading > wt_writing, "cursor wrap recovery: unread range straddles wrap");
+                // cursor lands at UINT32_MAX - 15 and the writing cursor wraps to 8
+                ring.test_shift_snapshot_cursors(static_cast<uint32_t>(0 - block_count));
+                result.add_result(ring.test_get_snapshot_reading_cursor() > ring.test_get_snapshot_writing_cursor(),
+                    "cursor wrap recovery: unread range straddles wrap");
                 bq::siso_ring_buffer recovered(aligned, memory_size, true);
                 result.add_result(recovered.get_memory_map_buffer_state() == bq::memory_map_buffer_state::recover_from_memory_map,
                     "cursor wrap recovery: recovered instead of reinitialized");
