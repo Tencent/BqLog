@@ -1,12 +1,12 @@
 ![BqLog Banner](https://raw.githubusercontent.com/Tencent/BqLog/main/banner.jpg)
 
-# BqLog for Go 2.8.5
+# BqLog for Go 2.8.6
 
 **GitHub: [https://github.com/Tencent/BqLog](https://github.com/Tencent/BqLog)**
 
 Go bindings for BqLog, Tencent's lightweight, high-performance logging system.
 
-[Integration Guide](https://github.com/Tencent/BqLog/blob/b36a4282812715f70e6544911bff3dbcd1700349/docs/INTEGRATION_GUIDE.md#go) | [简体中文](https://github.com/Tencent/BqLog/blob/b36a4282812715f70e6544911bff3dbcd1700349/docs/INTEGRATION_GUIDE_CHS.md#go)
+[Integration Guide](https://github.com/Tencent/BqLog/blob/597027cf0c8004d2c87e0e8cc567b3a67ad28004/docs/INTEGRATION_GUIDE.md#go) | [简体中文](https://github.com/Tencent/BqLog/blob/597027cf0c8004d2c87e0e8cc567b3a67ad28004/docs/INTEGRATION_GUIDE_CHS.md#go)
 
 ## Quick Start
 

@@ -328,15 +328,14 @@ namespace bq {
             if (recover_status_ == recover_status_enum::in_recovering) {
                 recovery_appenders_need_begin_ = recovery_appenders_.size() != appenders_list_.size();
             }
+            if (all_appenders_created) {
+                bq::log_utils::get_categories_mask_by_config(categories_name_array_, log_config["categories_mask"], categories_mask_array_);
+            }
+            // A partial rebuild can also change appender indices, even if reset reports failure.
             refresh_merged_log_level_bitmap();
             if (!all_appenders_created) {
                 return false;
             }
-        }
-        // init categories mask
-        {
-            bq::log_utils::get_categories_mask_by_config(categories_name_array_, log_config["categories_mask"], categories_mask_array_);
-            refresh_fast_level_words();
         }
 
         // init snapshot
@@ -398,6 +397,7 @@ namespace bq {
 
     void log_imp::clear()
     {
+        appender_routes_.clear();
         appenders_list_.clear();
         recovery_appenders_.clear();
         recovery_appenders_need_begin_ = false;
@@ -429,18 +429,20 @@ namespace bq {
         }
     }
 
-    bq_forceinline void log_imp::process_log_chunk(bq::log_entry_handle& read_handle, bool recovery_error)
+    bq_forceinline bool log_imp::prepare_live_chunk(bq::log_entry_handle& read_handle, uint64_t& current_epoch_ms, bool recovery_error)
     {
         BQ_LIKELY_IF(recover_status_ == recover_status_enum::recovered && !buffer_->is_current_reading_recovered())
         {
+            current_epoch_ms = read_handle.get_log_head().timestamp_epoch;
             keep_timestamp_monotonic(read_handle.get_log_head());
-            log(read_handle);
-            return;
+            return true;
         }
-        process_recovery_chunk(read_handle, recovery_error);
+        // Recovery validates the record and dispatches it to its own set of appenders.
+        process_recovery_chunk(read_handle, current_epoch_ms, recovery_error);
+        return false;
     }
 
-    void log_imp::process_recovery_chunk(bq::log_entry_handle& read_handle, bool recovery_error)
+    void log_imp::process_recovery_chunk(bq::log_entry_handle& read_handle, uint64_t& current_epoch_ms, bool recovery_error)
     {
         bool is_recovered_entry = false;
         BQ_UNLIKELY_IF(buffer_->is_current_reading_recovered())
@@ -454,6 +456,7 @@ namespace bq {
             }
         }
 
+        current_epoch_ms = read_handle.get_log_head().timestamp_epoch;
         if (recover_status_ == recover_status_enum::not_started) {
             auto current_version = buffer_->get_current_reading_version();
             auto version = buffer_->get_version();
@@ -562,6 +565,8 @@ namespace bq {
         merged_log_level_bitmap_ = tmp;
         no_stack_level_bitmap_ = log_level_bitmap(bitmap_value & ~*print_stack_level_bitmap_.get_bitmap_ptr());
         refresh_fast_level_words();
+        refresh_appender_routes();
+        refresh_batch_layout();
     }
 
     void log_imp::refresh_fast_level_words()
@@ -571,6 +576,61 @@ namespace bq {
         const uint32_t word = no_stack | (with_stack << BQ_LOG_LEVEL_WORD_STACK_SHIFT);
         for (decltype(fast_level_words_)::size_type i = 0; i < fast_level_words_.size(); ++i) {
             fast_level_words_[i] = (i < categories_mask_array_.size() && categories_mask_array_[i]) ? word : 0;
+        }
+    }
+
+    void log_imp::refresh_appender_routes()
+    {
+        appender_routes_.clear();
+        if (thread_mode_ == log_thread_mode::sync || appenders_list_.is_empty() || appenders_list_.size() > 8) {
+            return;
+        }
+        // One bit per appender. Runtime enable changes do not require rebuilding these filters.
+        appender_routes_.fill_uninitialized(categories_mask_array_.size());
+        for (size_t category = 0; category < categories_mask_array_.size(); ++category) {
+            auto& route = appender_routes_[category];
+            route = {};
+            if (!categories_mask_array_[category]) {
+                continue;
+            }
+            for (size_t i = 0; i < appenders_list_.size(); ++i) {
+                const auto& appender = *appenders_list_[i];
+                if (category >= appender.categories_mask_array_.size() || !appender.categories_mask_array_[category]) {
+                    continue;
+                }
+                for (uint32_t level = 0; level < route_level_count; ++level) {
+                    if (appender.log_level_bitmap_.have_level(static_cast<log_level>(level))) {
+                        route.targets_[level] |= static_cast<uint8_t>(1U << i);
+                    }
+                }
+            }
+        }
+    }
+
+    void log_imp::refresh_batch_layout()
+    {
+        layout_reuse_ = layout_reuse::none;
+        if (appender_routes_.is_empty()) {
+            return;
+        }
+        const time_zone* first_zone = nullptr;
+        for (const auto& appender : appenders_list_) {
+            if (appender->get_type() == appender_base::compressed_file) {
+                continue;
+            }
+            const auto& zone = appender->time_zone_;
+            if (first_zone) {
+                if (first_zone->is_use_local_time() != zone.is_use_local_time()
+                    || first_zone->get_offset_to_epoch_ms() != zone.get_offset_to_epoch_ms()
+                    || first_zone->get_time_zone_str() != zone.get_time_zone_str()) {
+                    layout_reuse_ = layout_reuse::none;
+                    return;
+                }
+                layout_reuse_ = layout_reuse::entry;
+            } else {
+                first_zone = &zone;
+                layout_reuse_ = layout_reuse::prefix;
+            }
         }
     }
 
@@ -585,9 +645,21 @@ namespace bq {
         uint64_t current_epoch_ms = 0;
         _log_entry_head_def standard;
         bool did_work = false;
+        // The manager holds the log list lock throughout processing. Only enable flags can change.
+        const auto route_count = snapshot_->is_enable() ? 0 : appender_routes_.size();
+        const auto* routes = route_count ? &appender_routes_[0] : nullptr;
+        auto* appenders = appenders_list_.is_empty() ? nullptr : &appenders_list_[0];
+        auto* first = appenders ? appenders[0].get() : nullptr;
+        auto* second = appenders && appenders_list_.size() > 1 ? appenders[1].get() : nullptr;
+        auto* batch_layout = first ? first->layout_ptr_ : nullptr;
+        auto* shared_layout = route_count && layout_reuse_ == layout_reuse::entry ? batch_layout : nullptr;
+        if (batch_layout) {
+            batch_layout->begin_batch(route_count && layout_reuse_ != layout_reuse::none);
+        }
         while (true) {
             auto read_chunk = buffer_->read_chunk();
-            scoped_log_buffer_handle<log_buffer> scoped_read_chunk(*buffer_, read_chunk);
+            auto return_chunk = [this, &read_chunk]() { buffer_->return_read_chunk(read_chunk); };
+            bq::scoped_exist_callback_helper<decltype(return_chunk)> scoped_read_chunk(return_chunk);
             if (read_chunk.result == enum_buffer_result_code::success) {
                 did_work = true;
                 bq::log_entry_handle log_item(read_chunk.data_addr, read_chunk.data_size);
@@ -599,11 +671,38 @@ namespace bq {
                         continue;
                     }
                 }
-                current_epoch_ms = log_item.get_log_head().timestamp_epoch;
-                process_log_chunk(log_item, recovery_error);
+                if (!prepare_live_chunk(log_item, current_epoch_ms, recovery_error)) {
+                    continue;
+                }
+                const auto& head = log_item.get_log_head();
+                if (head.category_idx >= route_count || head.level >= route_level_count) {
+                    log(log_item);
+                    continue;
+                }
+                uint32_t mask = routes[head.category_idx].targets_[head.level];
+                if (shared_layout) {
+                    shared_layout->begin_shared_entry();
+                }
+                if (mask & 1U) {
+                    first->log_if_enabled(log_item);
+                }
+                if (mask & 2U) {
+                    second->log_if_enabled(log_item);
+                }
+                mask &= ~3U;
+                while (mask) {
+                    appenders[bq_ctz64(mask)]->log_if_enabled(log_item);
+                    mask &= mask - 1;
+                }
+                if (shared_layout) {
+                    shared_layout->end_shared_entry();
+                }
             } else if (read_chunk.result == enum_buffer_result_code::err_empty_log_buffer) {
                 break;
             }
+        }
+        if (batch_layout) {
+            batch_layout->end_batch();
         }
         if (0 == current_epoch_ms) {
             current_epoch_ms = bq::platform::high_performance_epoch_ms();
@@ -626,8 +725,9 @@ namespace bq {
         uint64_t current_epoch_ms = 0;
         if (!sync_buffer_.get().is_empty()) {
             bq::log_entry_handle log_item(sync_buffer_.get().get_aligned_data(), sync_buffer_.get().get_used_data_size());
-            current_epoch_ms = log_item.get_log_head().timestamp_epoch;
-            process_log_chunk(log_item);
+            if (prepare_live_chunk(log_item, current_epoch_ms)) {
+                log(log_item);
+            }
             sync_buffer_.get().recycle_data();
         } else {
             current_epoch_ms = bq::platform::high_performance_epoch_ms();

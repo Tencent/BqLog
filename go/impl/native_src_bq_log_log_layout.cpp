@@ -374,15 +374,40 @@ namespace bq {
 
     layout::enum_layout_result layout::do_layout(const bq::log_entry_handle& log_entry, time_zone& input_time_zone, const bq::array<bq::string>* categories_name_array_ptr)
     {
-        time_zone_ptr_ = &input_time_zone;
-        categories_name_array_ptr_ = categories_name_array_ptr;
-        format_content_cursor = 0;
-        expand_format_content_buff_size(1024);
-        auto result = layout_prefix(log_entry);
-        if (result != enum_layout_result::finished) {
-            return result;
+        if (entry_state_ == entry_state::formatted) {
+            return enum_layout_result::finished;
+        }
+        const auto& head = log_entry.get_log_head();
+        if (prefix_size_ && head.timestamp_epoch == prefix_epoch_ && head.log_thread_id == last_thread_id_
+            && head.category_idx == prefix_category_ && head.level <= static_cast<uint8_t>(log_level::fatal)) {
+            // The level labels all have the same width. Leave the rest of the prefix in place.
+            if (head.level != prefix_level_) {
+                const auto& label = log_global_vars::get().log_level_str_[head.level];
+                memcpy(&format_content[level_offset_], label, sizeof(label));
+                prefix_level_ = head.level;
+            }
+            format_content_cursor = prefix_size_;
+        } else {
+            prefix_size_ = 0;
+            time_zone_ptr_ = &input_time_zone;
+            categories_name_array_ptr_ = categories_name_array_ptr;
+            format_content_cursor = 0;
+            expand_format_content_buff_size(1024);
+            auto result = layout_prefix(log_entry);
+            if (result != enum_layout_result::finished) {
+                return result;
+            }
+            if (reuse_prefix_) {
+                prefix_epoch_ = head.timestamp_epoch;
+                prefix_category_ = head.category_idx;
+                prefix_level_ = head.level;
+                prefix_size_ = format_content_cursor;
+            }
         }
         python_style_format_content(log_entry);
+        if (entry_state_ == entry_state::pending) {
+            entry_state_ = entry_state::formatted;
+        }
         return enum_layout_result::finished;
     }
 
@@ -406,6 +431,7 @@ namespace bq {
             bq::util::log_device_console(log_level::error, "layout_prefix error, log_level %" PRId32 ", maybe header file or struct mismatch in include", static_cast<int32_t>(level));
             return enum_layout_result::parse_error;
         }
+        level_offset_ = format_content_cursor;
         const auto& level_str = log_global_vars::get().log_level_str_[static_cast<int32_t>(log_entry.get_level())];
         insert_str_utf8(level_str, sizeof(level_str));
         insert_char('\t');

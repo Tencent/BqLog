@@ -70,6 +70,14 @@ namespace bq {
         bq::array<bq::string> android_asset_dir_get_sub_file_names(const android_asset_dir_handle& handle);
 
         bq::array<bq::string> android_asset_dir_get_sub_dir_names(const android_asset_dir_handle& handle);
+
+#if defined(BQ_UNIT_TEST)
+        bool android_test_can_write_to_dir(const bq::string& path);
+        bool android_test_is_valid_pkg(const bq::string& name);
+        bq::string android_test_build_internal_files_dir(uint32_t user_id, const bq::string& package_name);
+        bq::string android_test_build_external_files_dir(uint32_t user_id, const bq::string& package_name);
+        bool android_test_try_parse_line_for_pkg(const bq::string& line, uint32_t user_id, bool (*probe_fn)(const bq::string&), bq::string& out_pkg);
+#endif
     }
 }
 #endif

@@ -222,9 +222,16 @@ namespace bq {
         // Every failed recovery exits through this and leaves the appender as before the attempt.
         bool discard_recovery_cache();
 
-        bq_forceinline bool is_file_oversize() const
+        // Rotation is checked at the next entry, using only bytes already written to the file.
+        void refresh_file_size_limit()
         {
-            return max_file_size_ > 0 && current_file_size_ >= max_file_size_;
+            file_size_limit_reached_ = max_file_size_ > 0 && current_file_size_ >= max_file_size_;
+        }
+
+        void set_current_file_size(uint64_t size)
+        {
+            current_file_size_ = size;
+            refresh_file_size_limit();
         }
 
         void clear_all_expired_files(); // retention limit
@@ -233,7 +240,7 @@ namespace bq {
 
         bq_forceinline bool refresh_file_handle(const log_entry_handle& handle)
         {
-            BQ_LIKELY_IF(file_ && !is_file_oversize()
+            BQ_LIKELY_IF(file_ && !file_size_limit_reached_
                 && (!enable_rolling_log_file_ || handle.get_log_head().timestamp_epoch <= current_file_expire_time_epoch_ms_))
             {
                 return true;
@@ -269,8 +276,8 @@ namespace bq {
     private:
         bq::string config_file_name_;
         bool always_create_new_file_;
-        uint64_t max_file_size_;
-        uint64_t current_file_size_;
+        uint64_t max_file_size_ = 0;
+        uint64_t current_file_size_ = 0;
         bq::file_handle file_;
         int32_t base_dir_type_;
         bool enable_rolling_log_file_;
@@ -280,6 +287,7 @@ namespace bq {
         uint64_t current_file_expire_time_epoch_ms_;
         bool flush_when_destruct_ = true;
         bool disk_full_drop_ = false;
+        bool file_size_limit_reached_ = false;
 
     private:
         BQ_PACK_BEGIN

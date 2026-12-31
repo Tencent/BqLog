@@ -251,7 +251,10 @@ namespace bq {
         /// has finished (the appender's mark_write_finished); the reading_cursor released to the
         /// writer still only moves when the whole batch is returned.
         /// </summary>
-        void mark_persisted(const siso_buffer_batch_read_handle& handle);
+        bq_forceinline void mark_persisted(const siso_buffer_batch_read_handle& handle)
+        {
+            head_->rt_reading_cursor_cache_ = handle.current_cursor_;
+        }
 
         /// <summary>
         /// Traverses all data written, invoking the provided callback for each chunk from the consumer thread.
@@ -324,6 +327,26 @@ namespace bq {
         {
             return is_memory_recovery_;
         }
+
+#if defined(BQ_UNIT_TEST)
+        // test-only: shift the mmap recovery snapshot cursors by `shift`; a shift
+        // that is a multiple of the block count keeps every chunk at the same ring
+        // position, so tests can place the unread range across the uint32 wrap
+        // point without depending on the head layout
+        bq_forceinline void test_shift_snapshot_cursors(uint32_t shift)
+        {
+            head_->rt_reading_cursor_cache_ += shift;
+            head_->wt_writing_cursor_cache_ += shift;
+        }
+        bq_forceinline uint32_t test_get_snapshot_reading_cursor() const
+        {
+            return head_->rt_reading_cursor_cache_;
+        }
+        bq_forceinline uint32_t test_get_snapshot_writing_cursor() const
+        {
+            return head_->wt_writing_cursor_cache_;
+        }
+#endif
 
     private:
         bq_forceinline block& cursor_to_block(uint32_t cursor)

@@ -125,12 +125,14 @@ namespace bq {
         bool add_appender(const string& name, const bq::property_value& jobj);
         void refresh_merged_log_level_bitmap();
         void refresh_fast_level_words();
+        void refresh_appender_routes();
+        void refresh_batch_layout();
         void flush_appenders_cache();
         void flush_appenders_io();
         void clear();
-        void process_recovery_chunk(bq::log_entry_handle& read_handle, bool recovery_error);
+        void process_recovery_chunk(bq::log_entry_handle& read_handle, uint64_t& current_epoch_ms, bool recovery_error);
         bq_forceinline void log(const log_entry_handle& handle);
-        bq_forceinline void process_log_chunk(bq::log_entry_handle& read_handle, bool recovery_error = false);
+        bq_forceinline bool prepare_live_chunk(bq::log_entry_handle& read_handle, uint64_t& current_epoch_ms, bool recovery_error = false);
 
         // Producers on different threads can commit out of clock order, so the consumer never lets time go back.
         bq_forceinline void keep_timestamp_monotonic(_log_entry_head_def& head)
@@ -173,6 +175,18 @@ namespace bq {
         bq::array_inline<uint8_t> categories_mask_array_;
         bq::array<uint32_t> fast_level_words_; // sized once at init, so addresses handed to call sites stay valid
 
+        static constexpr uint32_t route_level_count = static_cast<uint32_t>(log_level::fatal) + 1;
+        struct appender_route {
+            uint8_t targets_[route_level_count];
+        };
+        bq::array<appender_route> appender_routes_;
+        enum class layout_reuse : uint8_t {
+            none,
+            prefix,
+            entry,
+        };
+        layout_reuse layout_reuse_ = layout_reuse::none;
+
         bq::string last_config_;
         bq::array<uint8_t, bq::aligned_allocator<uint8_t, 8>> recovery_error_data_;
 #if defined(BQ_UNIT_TEST)
@@ -185,6 +199,7 @@ namespace bq {
         // Destroys the appenders without flushing them first, as process teardown does.
         void test_teardown_appenders()
         {
+            appender_routes_.clear();
             appenders_list_.clear();
             recovery_appenders_.clear();
             recovery_appenders_need_begin_ = false;

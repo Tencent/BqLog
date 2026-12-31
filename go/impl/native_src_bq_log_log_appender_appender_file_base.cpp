@@ -200,7 +200,7 @@ namespace bq {
         }
         cache_write_head_->cache_write_finished_cursor_ -= real_write_size;
         cache_write_cursor_ -= real_write_size;
-        current_file_size_ += real_write_size;
+        set_current_file_size(current_file_size_ + real_write_size);
         if (transform_enabled_) {
             set_flush_state_idle();
         }
@@ -389,7 +389,7 @@ namespace bq {
     {
         size_t real_write_size = bq::file_manager::instance().write_file(file_, data, size, seek_opt, seek_offset);
         bq::file_manager::instance().seek(file_, bq::file_manager::seek_option::end, static_cast<int64_t>(0));
-        current_file_size_ = bq::file_manager::instance().get_file_size(file_);
+        set_current_file_size(bq::file_manager::instance().get_file_size(file_));
         return real_write_size;
     }
     bool appender_file_base::on_appender_file_recovery_begin()
@@ -425,7 +425,7 @@ namespace bq {
 
     bool appender_file_base::open_file_for_entry(const log_entry_handle& handle)
     {
-        bool need_create_new_file = (!file_) || is_file_oversize();
+        bool need_create_new_file = (!file_) || file_size_limit_reached_;
         if ((!need_create_new_file) && enable_rolling_log_file_) {
             auto current_time_epoch = (handle.get_log_head()).timestamp_epoch;
             if (current_time_epoch > current_file_expire_time_epoch_ms_) {
@@ -461,7 +461,7 @@ namespace bq {
         if (!file_) {
             return false;
         }
-        current_file_size_ = file_manager::instance().get_file_size(file_);
+        set_current_file_size(file_manager::instance().get_file_size(file_));
         return true;
     }
 
@@ -543,6 +543,7 @@ namespace bq {
         }
         const int64_t platform_max_file_size = bq::platform::get_max_supported_file_size();
         max_file_size_ = static_cast<uint64_t>(bq::platform::cap_max_file_size(configured_max_file_size, platform_max_file_size));
+        refresh_file_size_limit();
         if (max_file_size_ != static_cast<uint64_t>(configured_max_file_size)) {
             bq::util::log_device_console(bq::log_level::warning,
                 "this build addresses at most %" PRId64 " bytes of one file, so \"%s\" starts a new file at that size instead of %" PRId64,
@@ -651,7 +652,7 @@ namespace bq {
             bq::util::log_device_console(bq::log_level::warning, "%s failed to open log file %s, give up recovery!", mmap_file_path.c_str(), current_file_path.c_str());
             return discard_recovery_cache();
         }
-        current_file_size_ = file_manager::instance().get_file_size(file_);
+        set_current_file_size(file_manager::instance().get_file_size(file_));
         cache_write_cursor_ = static_cast<size_t>(cache_write_head_->cache_write_finished_cursor_);
         int64_t caculated_padding = static_cast<int64_t>(cache_write_entity_->size()) - static_cast<int64_t>(cache_write_head_size_) - static_cast<int64_t>(cache_write_head_->write_cache_size_);
         if (caculated_padding < static_cast<int64_t>(0) || caculated_padding >= static_cast<int64_t>(UINT8_MAX)) {
@@ -760,7 +761,7 @@ namespace bq {
                 bq::util::log_device_console(bq::log_level::warning, "open indexed log file failed. path:%s, error:%" PRId32, absolute_file_path.c_str(), err);
                 return;
             }
-            need_open_new_file = !open_ok || is_file_oversize();
+            need_open_new_file = !open_ok || file_size_limit_reached_;
             if (!need_open_new_file) {
                 need_open_new_file |= (current_file_size_ > 0 && !parse_exist_log_file(parse_context));
             }

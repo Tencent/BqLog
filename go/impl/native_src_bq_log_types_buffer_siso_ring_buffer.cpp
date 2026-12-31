@@ -302,14 +302,6 @@ namespace bq {
         return handle;
     }
 
-    void siso_ring_buffer::mark_persisted(const siso_ring_buffer::siso_buffer_batch_read_handle& handle)
-    {
-        // The recovery snapshot is what a restart resumes from. Advancing it per record, as soon
-        // as that record has been persisted, means a crash mid-batch replays at most the current
-        // record instead of the whole batch, without moving the reading_cursor the writer sees.
-        head_->rt_reading_cursor_cache_ = handle.current_cursor_;
-    }
-
     void siso_ring_buffer::return_batch_read_chunks(const siso_ring_buffer::siso_buffer_batch_read_handle& handle)
     {
 #if defined(BQ_LOG_BUFFER_DEBUG)
@@ -423,7 +415,11 @@ namespace bq {
         }
 
         uint32_t current_cursor = head_->rt_reading_cursor_cache_;
-        while (current_cursor < head_->wt_writing_cursor_cache_) {
+        // cursors wrap (one step per 8 bytes, so every 32 GiB through one block):
+        // compare by unsigned difference like every other cursor check in this file,
+        // otherwise an unread range straddling UINT32_MAX fails recovery and is dropped
+        while (static_cast<uint32_t>(current_cursor - head_->rt_reading_cursor_cache_)
+            < static_cast<uint32_t>(head_->wt_writing_cursor_cache_ - head_->rt_reading_cursor_cache_)) {
             block& current_block = cursor_to_block(current_cursor);
             auto block_count = current_block.to_chunk_head().block_num;
             auto data_size = current_block.to_chunk_head().data_size;
