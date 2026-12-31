@@ -2,13 +2,13 @@
   <img src="banner.jpg" alt="BqLog Banner" width="100%">
 </p>
 
-# BqLog (扁鹊日志) V 2.8.5
+# BqLog (扁鹊日志) V 2.8.6
 
 [English](./README.md) | **简体中文**
 
 [![license](https://img.shields.io/badge/license-APACHE2.0-brightgreen.svg?style=flat)](LICENSE.txt)
-[![Release Version](https://img.shields.io/badge/release-2.8.5-red.svg)](https://github.com/Tencent/BqLog/releases)
-[![ChangeLog](https://img.shields.io/badge/📋_更新日志-v2.8.5-orange.svg?style=flat)](CHANGELOG_CHS.md)
+[![Release Version](https://img.shields.io/badge/release-2.8.6-red.svg)](https://github.com/Tencent/BqLog/releases)
+[![ChangeLog](https://img.shields.io/badge/📋_更新日志-v2.8.6-orange.svg?style=flat)](CHANGELOG_CHS.md)
 [![GitHub Stars](https://img.shields.io/github/stars/Tencent/BqLog?style=flat&logo=github)](https://github.com/Tencent/BqLog/stargazers)
 [![GitHub Forks](https://img.shields.io/github/forks/Tencent/BqLog?style=flat&logo=github)](https://github.com/Tencent/BqLog/network/members)
 [![GitHub Issues](https://img.shields.io/github/issues/Tencent/BqLog?style=flat&logo=github)](https://github.com/Tencent/BqLog/issues)
@@ -55,10 +55,11 @@
 
 ---
 
-[![Download](https://img.shields.io/badge/⬇_下载-Release_2.8.5-blue.svg?style=for-the-badge)](https://github.com/Tencent/BqLog/releases)
+[![Download](https://img.shields.io/badge/⬇_下载-Release_2.8.6-blue.svg?style=for-the-badge)](https://github.com/Tencent/BqLog/releases)
 
 ## 📋 v2.8.x 更新亮点
-- **性能**：进一步优化了调用延迟和吞吐(v2.8.5)。
+- **性能（v2.8.5 和 v2.8.6）**：v2.8.5 降低了调用延迟并提升了日志吞吐量。v2.8.6 通过缓存过滤规则、让多个输出端复用格式化结果，进一步提升了吞吐量。
+- **Android（v2.8.6）**：修复了磁盘空间耗尽时应用启动可能崩溃的问题。
 - **Godot 4 支持（v2.8.4+，GDExtension）**：自 2.8.4 起正式提供 Godot 4.2+ 的 `addons/bqlog` 原生插件（Windows / macOS / Linux / Android / HarmonyOS & OpenHarmony / iOS），支持零 GC GDScript 写日志、Category Log `.gd` 生成以及 GDScript / Godot C# / C++ 进程内共享唯一单例，详见[引擎集成指南](docs/ENGINE_INTEGRATION_CHS.md#godot-4gdextension)。
 
 - **新的加密日志格式**：加密方案升级，可以抵抗已知明文攻击和 AI 分析。

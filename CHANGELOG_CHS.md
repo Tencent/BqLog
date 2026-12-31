@@ -2,6 +2,15 @@
 
 [English](CHANGELOG.md)
 
+## [v2.8.6] - 2027-01-01
+- **吞吐性能**：异步分发时缓存各输出端的日志级别和分类过滤规则。多个输出端使用相同文本格式时，同一条日志只需格式化一次。
+- **Android**：修复了磁盘空间耗尽时应用启动可能崩溃的问题，并避免多个进程同时启动时探测日志目录发生冲突。
+- **控制台回调**：修复了回调可能沿用上一条日志 ID 和长度的问题（[#107](https://github.com/Tencent/BqLog/issues/107)、[#108](https://github.com/Tencent/BqLog/pull/108)）。
+- **崩溃恢复**：修复了环形缓冲区的 32 位游标回绕时，重启后可能丢失尚未读取的高性能模式日志或超大日志的问题（[#110](https://github.com/Tencent/BqLog/issues/110)、[#111](https://github.com/Tencent/BqLog/pull/111)）。
+- **压缩日志**：修复了以 `\0` 开头的 UTF-16 字符串参数解码后显示为长度占位符的问题（[#112](https://github.com/Tencent/BqLog/issues/112)、[#113](https://github.com/Tencent/BqLog/pull/113)）。
+
+感谢 [@happiness-cheng](https://github.com/happiness-cheng) 报告并修复了控制台回调、崩溃恢复和压缩日志中的三个问题。
+
 ## [v2.8.5] - 2026-12-18
 - **性能**：进一步优化了调用延迟和吞吐。
 - **问题修复**：Python wrapper：在注册了 Python console 回调的情况下调用 `create_log`、`reset_config`、`set_appender_enable`、`uninit` 等需要获取内部锁的接口时，容易因持有 GIL 与后台线程相互等待而死锁；相关原生调用入口现已统一释放 GIL。感谢 [@00z5a](https://github.com/00z5a) 的反馈与修复（[#106](https://github.com/Tencent/BqLog/pull/106)）。

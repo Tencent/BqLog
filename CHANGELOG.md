@@ -2,6 +2,15 @@
 
 [简体中文](CHANGELOG_CHS.md)
 
+## [v2.8.6] - 2027-01-01
+- **Throughput** improves with cached level and category filters for asynchronous dispatch. Appenders that use the same text format now share one formatted copy of each record.
+- **Android** apps could crash on startup when the device ran out of storage. This release fixes that crash and prevents conflicts when multiple processes probe the log directory at startup.
+- **Console callbacks** no longer reuse the previous record's log ID and length ([#107](https://github.com/Tencent/BqLog/issues/107), [#108](https://github.com/Tencent/BqLog/pull/108)).
+- **Crash recovery** now preserves unread high-performance mode and oversized records when the ring buffer's 32-bit cursor wraps around ([#110](https://github.com/Tencent/BqLog/issues/110), [#111](https://github.com/Tencent/BqLog/pull/111)).
+- **Compressed logs** now decode UTF-16 string arguments starting with `\0` correctly instead of displaying a length placeholder ([#112](https://github.com/Tencent/BqLog/issues/112), [#113](https://github.com/Tencent/BqLog/pull/113)).
+
+Thanks to [@happiness-cheng](https://github.com/happiness-cheng) for reporting and fixing the console callback, crash recovery, and compressed log issues.
+
 ## [v2.8.5] - 2026-12-18
 - **Performance**: further improved call latency and throughput.
 - **Bug fix**: Python wrapper: calling APIs that acquire internal locks (such as `create_log`, `reset_config`, `set_appender_enable`, or `uninit`) while a Python console callback is active could deadlock on the GIL; all lock-acquiring Python API entry points now release the GIL around native calls. Thanks to [@00z5a](https://github.com/00z5a) for the report and initial fix ([#106](https://github.com/Tencent/BqLog/pull/106)).
