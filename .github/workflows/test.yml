@@ -205,6 +205,17 @@ jobs:
         run: |
           installed="vcpkg_tool/installed/${{ matrix.triplet }}"
           test -d "$installed/tools/bqlog" || { echo "the tools feature installed no tools" >&2; exit 1; }
+          for tool in BqLog_CategoryLogGenerator BqLog_LogDecoder; do
+            if [ "${{ runner.os }}" = "Windows" ]; then
+              test -f "$installed/tools/bqlog/${tool}.exe" || { echo "missing tool ${tool}.exe" >&2; exit 1; }
+            else
+              test -x "$installed/tools/bqlog/${tool}" || { echo "missing or broken tool launcher ${tool}" >&2; exit 1; }
+              if find "$installed/bin" "$installed/debug/bin" -name "${tool}*" -print -quit 2>/dev/null | grep -q .; then
+                echo "redundant tool binary left in bin/ or debug/bin/ for ${tool}" >&2
+                exit 1
+              fi
+            fi
+          done
           if find "$installed/lib" -name '*.dll' -print -quit | grep -q .; then
             echo "a DLL is under lib/" >&2
             exit 1
